@@ -125,12 +125,45 @@ function droneBuffer() {
   return buf;
 }
 
+// Lit un GIF image par image dans une texture (Three.js n'affiche que la première sinon).
+async function loadGif(url) {
+  const gif = new GifReader(new Uint8Array(await (await fetch(url)).arrayBuffer()));
+  const w = gif.width, h = gif.height, count = gif.numFrames();
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const g = canvas.getContext('2d');
+  const pixels = g.createImageData(w, h);
+  const tex = new THREE.CanvasTexture(canvas);
+  let index = -1, prev = null, saved = null, nextAt = 0;
+
+  function step(now) {
+    if (now < nextAt) return;
+    index = (index + 1) % count;
+    if (index === 0) pixels.data.fill(0);
+    else if (prev.disposal === 2) { // efface la zone de l'image précédente
+      for (let y = prev.y; y < Math.min(h, prev.y + prev.height); y++)
+        pixels.data.fill(0, (y * w + prev.x) * 4, (y * w + Math.min(w, prev.x + prev.width)) * 4);
+    } else if (prev.disposal === 3 && saved) pixels.data.set(saved); // revient à l'image d'avant
+    const frame = gif.frameInfo(index);
+    saved = frame.disposal === 3 ? pixels.data.slice() : null;
+    gif.decodeAndBlitFrameRGBA(index, pixels.data);
+    g.putImageData(pixels, 0, 0);
+    tex.needsUpdate = true;
+    prev = frame;
+    // Délai en centièmes de seconde ; comme les navigateurs, 0 ou 1 devient 100 ms.
+    nextAt = now + (frame.delay > 1 ? frame.delay * 10 : 100);
+  }
+  step(0);
+  return { tex, step: count > 1 ? step : null };
+}
+
 function addBot(def) {
   const material = new THREE.SpriteMaterial({ transparent: true, alphaTest: 0.05 });
   const sprite = new THREE.Sprite(material);
   sprite.visible = false;
-  const bot = { def, sprite, audio: new THREE.PositionalAudio(listener), buffer: null, tx: null, tz: null, loaded: false, gone: false };
-  new THREE.TextureLoader().load(imageURL(def), (tex) => {
+  const bot = { def, sprite, audio: new THREE.PositionalAudio(listener), buffer: null, tx: null, tz: null, loaded: false, gone: false, animate: null };
+  const showImage = (tex) => {
+    if (bot.gone) return tex.dispose();
     tex.colorSpace = THREE.SRGBColorSpace;
     const ratio = tex.image.width / tex.image.height;
     const h = Math.min(4, 5 / ratio);
@@ -138,7 +171,11 @@ function addBot(def) {
     material.map = tex;
     material.needsUpdate = true;
     bot.loaded = true;
-  });
+  };
+  const loadStill = () => new THREE.TextureLoader().load(imageURL(def), showImage);
+  if (def.image?.endsWith('.gif')) {
+    loadGif(imageURL(def)).then(({ tex, step }) => { bot.animate = step; showImage(tex); }, loadStill);
+  } else loadStill();
   bot.audio.setDistanceModel('linear');
   bot.audio.setRefDistance(3);
   bot.audio.setMaxDistance(45);
@@ -522,6 +559,7 @@ renderer.setAnimationLoop((now) => {
 
   let nearest = Infinity;
   for (const b of bots.values()) {
+    b.animate?.(now);
     if (b.tx === null) continue;
     const p = b.sprite.position;
     const y = heightAt(toCell(b.tx), toCell(b.tz)) + b.sprite.scale.y / 2;

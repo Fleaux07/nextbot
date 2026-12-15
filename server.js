@@ -66,6 +66,7 @@ app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); next
 app.get('/health', (req, res) => res.send('ok'));
 app.use(express.static(path.join(ROOT, 'public')));
 app.use('/vendor/three', express.static(path.join(ROOT, 'node_modules/three/build')));
+app.get('/vendor/omggif.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/omggif/omggif.js')));
 app.use('/files', express.static(FILES, { cacheControl: false, setHeaders: (res) => res.set('Cache-Control', 'no-store') }));
 
 app.post('/api/bots', needCode, upload.fields([{ name: 'image', maxCount: 1 }, { name: 'sound', maxCount: 1 }]), (req, res) => {
