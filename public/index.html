@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nextbot Run</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='48' fill='%23ffd21f'/><circle cx='33' cy='40' r='9'/><circle cx='67' cy='40' r='9'/><ellipse cx='50' cy='70' rx='18' ry='16'/></svg>">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="danger"></div>
+
+<div id="hud" hidden>
+  <div id="timer">0.0</div>
+  <ol id="scores"></ol>
+  <div id="cross"></div>
+  <div id="stamina"><i></i></div>
+</div>
+
+<div id="scare" hidden>
+  <img id="scareImg" alt="">
+  <p id="scareText"></p>
+</div>
+
+<main id="menu">
+  <section id="home">
+    <h1>Nextbot Run</h1>
+    <form id="playForm">
+      <label for="nick">Ton pseudo</label>
+      <input id="nick" maxlength="16" placeholder="Joueur" autocomplete="off">
+      <button class="primary" id="playBtn">Jouer</button>
+    </form>
+    <p id="status" role="status"></p>
+    <dl>
+      <div><dt>Z Q S D</dt><dd>bouger</dd></div>
+      <div><dt>Maj</dt><dd>sprinter</dd></div>
+      <div><dt>Espace</dt><dd>sauter</dd></div>
+      <div><dt>Échap</dt><dd>menu</dd></div>
+    </dl>
+    <label for="volume">Volume</label>
+    <input id="volume" type="range" min="0" max="1" step="0.05" value="0.7">
+  </section>
+
+  <section id="panel">
+    <h2>Nextbots</h2>
+    <ul id="botList"></ul>
+    <form id="botForm">
+      <h3>Importer un nextbot</h3>
+      <p class="note">Visible par tous les joueurs, puis supprimé quand tout le monde est parti.</p>
+      <div class="row">
+        <label class="drop" for="image">
+          <img id="preview" alt="" hidden>
+          <span id="imageText">Choisir une image</span>
+        </label>
+        <input id="image" name="image" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" required>
+        <div class="fields">
+          <label for="botName">Nom</label>
+          <input id="botName" name="name" maxlength="24" required autocomplete="off">
+          <label for="sound">Son (joué en boucle, facultatif)</label>
+          <input id="sound" name="sound" type="file" accept=".mp3,.wav,.ogg,.m4a">
+          <label for="speed">Vitesse : <output id="speedOut"></output></label>
+          <input id="speed" name="speed" type="range" min="4" max="14" step="0.5" value="8.5">
+          <div id="codeBox" hidden>
+            <label for="code">Code d’accès</label>
+            <input id="code" type="password" autocomplete="off">
+          </div>
+        </div>
+      </div>
+      <button id="addBtn">Ajouter le nextbot</button>
+      <p id="formMsg" role="status"></p>
+    </form>
+  </section>
+</main>
+<script type="module" src="game.js"></script>
+</body>
+</html>
