@@ -3,6 +3,6 @@ services:
     name: nextbot-run
     runtime: node
     plan: free
-    buildCommand: npm install
+    buildCommand: npm install && npm test # si un test échoue, Render ne déploie pas
     startCommand: npm start
     healthCheckPath: /health

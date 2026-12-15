@@ -25,3 +25,7 @@ visiteur (un onglet ouvert sur le menu compte), et à chaque démarrage du serve
 
 Elle est dessinée en texte dans `public/map.js` : `#` mur, `c` caisse, `.` sol.
 Garde des lignes de même longueur, un contour de murs, et aucune zone fermée.
+
+## Lancer les tests
+
+    npm test
