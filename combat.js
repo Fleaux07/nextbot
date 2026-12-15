@@ -1,0 +1,93 @@
+// Calculs de tir et de grenade (sans réseau, donc faciles à tester).
+import { heightAt, toCell } from './public/map.js';
+
+const RANGE = 90;
+const GRAVITY = 16;
+const FUSE = 2; // secondes avant explosion
+
+export const solid = (x, y, z) => y < heightAt(toCell(x), toCell(z));
+
+export function direction(yaw, pitch, spread = 0) {
+  const a = yaw + (Math.random() - 0.5) * 2 * spread;
+  const b = pitch + (Math.random() - 0.5) * 2 * spread;
+  return { x: -Math.sin(a) * Math.cos(b), y: Math.sin(b), z: -Math.cos(a) * Math.cos(b) };
+}
+
+const along = (o, d, t) => ({ x: o.x + d.x * t, y: o.y + d.y * t, z: o.z + d.z * t });
+
+// Distance avant de toucher un mur, une caisse ou le sol.
+export function rayMap(o, d, max = RANGE) {
+  for (let t = 0; t < max; t += 0.1) {
+    const p = along(o, d, t);
+    if (p.y <= 0 || solid(p.x, p.y, p.z)) return t;
+  }
+  return max;
+}
+
+// Distance avant d'entrer dans un cylindre vertical { x, y, z, r, h }, ou Infinity.
+export function rayCylinder(o, d, c) {
+  let from = 0, to = Infinity;
+  const ox = o.x - c.x, oz = o.z - c.z;
+  const A = d.x * d.x + d.z * d.z, B = ox * d.x + oz * d.z, C = ox * ox + oz * oz - c.r * c.r;
+  if (A < 1e-9) {
+    if (C > 0) return Infinity;
+  } else {
+    const disc = B * B - A * C;
+    if (disc < 0) return Infinity;
+    from = Math.max(from, (-B - Math.sqrt(disc)) / A);
+    to = Math.min(to, (-B + Math.sqrt(disc)) / A);
+  }
+  if (Math.abs(d.y) < 1e-9) {
+    if (o.y < c.y || o.y > c.y + c.h) return Infinity;
+  } else {
+    const a = (c.y - o.y) / d.y, b = (c.y + c.h - o.y) / d.y;
+    from = Math.max(from, Math.min(a, b));
+    to = Math.min(to, Math.max(a, b));
+  }
+  return from <= to ? from : Infinity;
+}
+
+// Première cible touchée par une balle (null si elle finit dans le décor).
+export function castShot(o, d, targets) {
+  let dist = rayMap(o, d), hit = null;
+  for (const c of targets) {
+    const t = rayCylinder(o, d, c);
+    if (t < dist) { dist = t; hit = c; }
+  }
+  return { hit, end: along(o, d, dist) };
+}
+
+export function createGrenade(o, d) {
+  return { x: o.x, y: o.y, z: o.z, vx: d.x * 24, vy: d.y * 24 + 3, vz: d.z * 24, age: 0 };
+}
+
+// Avance une grenade (rebonds compris). Renvoie true quand elle doit exploser.
+export function stepGrenade(g, dt, targets) {
+  const n = 5, s = dt / n;
+  for (let i = 0; i < n; i++) {
+    g.age += s;
+    g.vy -= GRAVITY * s;
+    if (solid(g.x + g.vx * s, g.y, g.z)) g.vx *= -0.5; else g.x += g.vx * s;
+    if (solid(g.x, g.y, g.z + g.vz * s)) g.vz *= -0.5; else g.z += g.vz * s;
+    const y = g.y + g.vy * s;
+    if (y <= 0.12 || solid(g.x, y, g.z)) { g.vy *= -0.45; g.vx *= 0.75; g.vz *= 0.75; } else g.y = y;
+    if (g.age >= FUSE) return true;
+    for (const c of targets)
+      if (Math.hypot(g.x - c.x, g.z - c.z) < c.r + 0.15 && g.y >= c.y && g.y <= c.y + c.h) return true;
+  }
+  return false;
+}
+
+// Dégâts d'une explosion sur une cible : moins forts avec la distance, nuls derrière un mur.
+export function blastDamage(g, c, radius, damage) {
+  const y = Math.min(Math.max(g.y, c.y + 0.3), c.y + c.h);
+  const dx = c.x - g.x, dy = y - g.y, dz = c.z - g.z;
+  const len = Math.hypot(dx, dy, dz);
+  const dist = Math.max(0, len - c.r);
+  if (dist >= radius) return 0;
+  if (len > 0.2) {
+    const d = { x: dx / len, y: dy / len, z: dz / len };
+    if (rayMap({ x: g.x, y: g.y + 0.05, z: g.z }, d, len) < len - 0.15) return 0;
+  }
+  return Math.round(damage * (1 - dist / radius));
+}

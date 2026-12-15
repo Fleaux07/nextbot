@@ -7,8 +7,10 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { WebSocketServer } from 'ws';
-import { SIZE_X, SIZE_Z } from './public/map.js';
+import { SIZE_X, SIZE_Z, center, heightAt, toCell } from './public/map.js';
+import { BOT_HP, EYE, ORDER, PLAYER_HP, SPOTS, WEAPONS } from './public/weapons.js';
 import { farSpawn, moveBot } from './bots.js';
+import { blastDamage, castShot, createGrenade, direction, stepGrenade } from './combat.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const ADMIN_CODE = process.env.ADMIN_CODE || '';
@@ -23,6 +25,9 @@ const TICK = 50; // ms
 const CATCH_DIST = 1.6;
 const RESPAWN_MS = 3000;
 const SAFE_MS = 3000;
+const BOT_RESPAWN_MS = 15000;
+const PICKUP_MS = 15000; // délai avant qu'une arme ramassée réapparaisse
+const REWIND_MS = 400; // compensation maximale du décalage réseau pour les tirs
 
 fs.rmSync(FILES, { recursive: true, force: true });
 fs.mkdirSync(FILES, { recursive: true });
@@ -65,6 +70,7 @@ app.disable('x-powered-by');
 app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); next(); });
 app.get('/health', (req, res) => res.send('ok'));
 app.use(express.static(path.join(ROOT, 'public')));
+app.use('/sound', express.static(path.join(ROOT, 'assets/sound')));
 app.use('/vendor/three', express.static(path.join(ROOT, 'node_modules/three/build')));
 app.get('/vendor/omggif.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/omggif/omggif.js')));
 app.use('/files', express.static(FILES, { cacheControl: false, setHeaders: (res) => res.set('Cache-Control', 'no-store') }));
@@ -106,6 +112,9 @@ const server = createServer(app);
 const wss = new WebSocketServer({ server, maxPayload: 2048 });
 const players = new Map(); // ws -> joueur
 let bots = [];
+let grenades = [];
+let history = []; // positions récentes, pour juger un tir sur ce que le tireur voyait
+const pickups = SPOTS.map(([type, cx, cz]) => ({ type, x: center(cx), y: heightAt(cx, cz), z: center(cz), readyAt: 0 }));
 let nextId = 1;
 
 const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
@@ -119,14 +128,125 @@ const namesMsg = () => ({ type: 'players', players: [...players.values()].map((p
 
 function syncBots() {
   bots = roster().map((def) => bots.find((b) => b.id === def.id)
-    ?? { id: def.id, speed: def.speed, goal: null, ...farSpawn([...players.values()]) });
+    ?? { id: def.id, name: def.name, speed: def.speed, goal: null, hp: BOT_HP, deadUntil: 0, ...farSpawn([...players.values()]) });
   broadcast(botsMsg());
 }
 
 function spawn(ws, p) {
-  Object.assign(p, farSpawn(bots), { y: 0, alive: true, since: Date.now() });
+  const now = Date.now();
+  Object.assign(p, farSpawn(bots.filter((b) => !b.deadUntil)), {
+    y: 0, alive: true, since: now, safeUntil: now + SAFE_MS, hp: PLAYER_HP, weapon: null, nextShot: 0,
+    ammo: Object.fromEntries(ORDER.map((w) => [w, 0])),
+  });
   send(ws, { type: 'spawn', x: p.x, z: p.z });
 }
+
+// ---------- Combat ----------
+const playerBody = (p, at = p) => ({ x: at.x, y: at.y, z: at.z, r: 0.5, h: 1.8, player: p });
+const botBody = (b, at = b) => ({ x: at.x, y: heightAt(toCell(at.x), toCell(at.z)), z: at.z, r: 1.3, h: 4, bot: b });
+const canHurt = (p, now) => p.alive && now > p.safeUntil;
+
+// Cibles possibles, éventuellement à leurs positions d'un instant passé.
+function bodies(now, snap = null) {
+  const list = [];
+  for (const p of players.values()) {
+    const at = snap ? snap.p.get(p) : p;
+    if (at && canHurt(p, now)) list.push(playerBody(p, at));
+  }
+  for (const b of bots) {
+    const at = snap ? snap.b.get(b) : b;
+    if (at && !b.deadUntil) list.push(botBody(b, at));
+  }
+  return list;
+}
+
+function killPlayer(p, now, msg) {
+  p.alive = false;
+  p.diedAt = now;
+  send(p.ws, { ...msg, time: now - p.since });
+}
+
+// Inflige des dégâts ; by = joueur responsable.
+function hurt(target, damage, by, now) {
+  if (damage <= 0) return;
+  const { player, bot } = target;
+  let killed = false;
+  if (player) {
+    if (!player.alive) return;
+    player.hp -= damage;
+    killed = player.hp <= 0;
+    send(player.ws, { type: 'hurt' });
+    if (killed) {
+      player.hp = 0;
+      killPlayer(player, now, { type: 'killed', by: player === by ? null : by.name });
+    }
+  } else {
+    if (bot.deadUntil) return;
+    bot.hp -= damage;
+    killed = bot.hp <= 0;
+    if (killed) bot.deadUntil = now + BOT_RESPAWN_MS;
+  }
+  if (player === by) return;
+  if (killed) {
+    by.kills++;
+    broadcast({ type: 'kill', by: by.name, who: (player ?? bot).name, bot: !!bot });
+  }
+  send(by.ws, { type: 'hit', killed });
+}
+
+function shoot(p, m) {
+  const now = Date.now();
+  if (!Object.hasOwn(WEAPONS, m.weapon) || ![m.yaw, m.pitch, m.t].every(Number.isFinite)) return;
+  const w = WEAPONS[m.weapon];
+  if (p.ammo[m.weapon] <= 0) return send(p.ws, { type: 'ammo', ammo: p.ammo });
+  // Petite tolérance : les messages n'arrivent jamais à intervalle parfait.
+  if (now < p.nextShot - 150) return;
+  p.nextShot = Math.max(p.nextShot, now - 150) + w.cooldown;
+  p.ammo[m.weapon]--;
+  p.weapon = m.weapon;
+  p.safeUntil = 0; // tirer met fin à la protection de départ
+
+  const from = { x: p.x, y: p.y + EYE, z: p.z };
+  const ends = [];
+  if (m.weapon === 'launcher') {
+    grenades.push({ ...createGrenade(from, direction(m.yaw, m.pitch)), id: nextId++, by: p });
+  } else {
+    const t = Math.max(m.t, now - REWIND_MS);
+    const snap = history.reduce((a, b) => (!a || Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a), null);
+    const targets = bodies(now, snap).filter((c) => c.player !== p);
+    const damage = new Map();
+    for (let i = 0; i < w.pellets; i++) {
+      const { hit, end } = castShot(from, direction(m.yaw, m.pitch, w.spread), targets);
+      ends.push([round(end.x), round(end.y), round(end.z)]);
+      if (hit) damage.set(hit, (damage.get(hit) ?? 0) + w.damage);
+    }
+    for (const [c, d] of damage) hurt(c, d, p, now);
+  }
+  broadcast({ type: 'shot', id: p.id, weapon: m.weapon, from: [round(from.x), round(from.y), round(from.z)], ends });
+}
+
+function updateGrenades(dt, now) {
+  grenades = grenades.filter((g) => {
+    const targets = bodies(now);
+    if (!stepGrenade(g, dt, targets.filter((c) => c.player !== g.by || g.age > 0.4))) return true;
+    const { radius, damage } = WEAPONS.launcher;
+    broadcast({ type: 'boom', x: round(g.x), y: round(g.y), z: round(g.z) });
+    for (const c of targets) hurt(c, blastDamage(g, c, radius, damage), g.by, now);
+    return false;
+  });
+}
+
+function updatePickups(p, now) {
+  for (const k of pickups) {
+    if (now < k.readyAt || p.ammo[k.type] >= WEAPONS[k.type].max) continue;
+    if (Math.hypot(p.x - k.x, p.z - k.z) > 1.4 || Math.abs(p.y - k.y) > 1) continue;
+    k.readyAt = now + PICKUP_MS;
+    p.ammo[k.type] = WEAPONS[k.type].max;
+    send(p.ws, { type: 'ammo', ammo: p.ammo, got: k.type });
+  }
+}
+
+const round = (v) => Math.round(v * 100) / 100;
 
 wss.on('connection', (ws) => {
   ws.isAlive = true;
@@ -141,7 +261,7 @@ wss.on('connection', (ws) => {
     const p = players.get(ws);
     if (m?.type === 'join' && !p) {
       if (players.size >= MAX_PLAYERS) return send(ws, { type: 'full' });
-      const np = { id: nextId++, name: String(m.name ?? '').trim().slice(0, 16) || 'Joueur', yaw: 0, best: 0 };
+      const np = { id: nextId++, name: String(m.name ?? '').trim().slice(0, 16) || 'Joueur', yaw: 0, best: 0, kills: 0, ws };
       players.set(ws, np);
       send(ws, { type: 'welcome', id: np.id });
       spawn(ws, np);
@@ -152,6 +272,9 @@ wss.on('connection', (ws) => {
       p.y = Math.min(10, Math.max(0, m.y));
       p.z = Math.min(SIZE_Z, Math.max(0, m.z));
       p.yaw = m.yaw;
+      p.weapon = ORDER.includes(m.weapon) && p.ammo[m.weapon] > 0 ? m.weapon : null;
+    } else if (m?.type === 'shoot' && p?.alive) {
+      shoot(p, m);
     }
   });
 
@@ -163,30 +286,45 @@ setInterval(() => {
   const now = Date.now();
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (!players.size) return;
+  if (!players.size) { grenades = []; history = []; return; }
 
-  const prey = [...players.values()].filter((p) => p.alive && now - p.since > SAFE_MS);
-  for (const b of bots) moveBot(b, prey, bots, dt);
+  for (const b of bots) {
+    if (b.deadUntil && now > b.deadUntil) {
+      Object.assign(b, farSpawn([...players.values()]), { hp: BOT_HP, deadUntil: 0, goal: null });
+    }
+  }
+  const prey = [...players.values()].filter((p) => canHurt(p, now));
+  const living = bots.filter((b) => !b.deadUntil);
+  for (const b of living) moveBot(b, prey, living, dt);
+  updateGrenades(dt, now);
 
   for (const [ws, p] of players) {
     if (p.alive) {
       p.best = Math.max(p.best, now - p.since);
-      const hit = prey.includes(p) && bots.find((b) => Math.hypot(b.x - p.x, b.z - p.z) < CATCH_DIST);
-      if (hit) {
-        p.alive = false;
-        p.diedAt = now;
-        send(ws, { type: 'caught', bot: hit.id, time: now - p.since });
-      }
+      updatePickups(p, now);
+      const hit = prey.includes(p) && bots.find((b) => !b.deadUntil && Math.hypot(b.x - p.x, b.z - p.z) < CATCH_DIST);
+      if (hit) killPlayer(p, now, { type: 'caught', bot: hit.id });
     } else if (now - p.diedAt > RESPAWN_MS) {
       spawn(ws, p);
     }
   }
 
-  const r = (v) => Math.round(v * 100) / 100;
+  history = history.filter((h) => now - h.t < REWIND_MS + TICK);
+  history.push({
+    t: now,
+    p: new Map([...players.values()].filter((p) => p.alive).map((p) => [p, { x: p.x, y: p.y, z: p.z }])),
+    b: new Map(bots.filter((b) => !b.deadUntil).map((b) => [b, { x: b.x, z: b.z }])),
+  });
+
+  const r = round;
   broadcast({
     type: 'state',
-    p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? 1 : 0, p.alive ? now - p.since : 0, p.best]),
-    b: bots.map((b) => [b.id, r(b.x), r(b.z)]),
+    t: now,
+    p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? 1 : 0, p.alive ? now - p.since : 0, p.best,
+      p.hp, p.kills, ORDER.indexOf(p.weapon)]),
+    b: bots.map((b) => [b.id, r(b.x), r(b.z), b.deadUntil ? 0 : b.hp]),
+    g: grenades.map((g) => [g.id, r(g.x), r(g.y), r(g.z)]),
+    k: pickups.map((k) => (now >= k.readyAt ? 1 : 0)),
   });
 }, TICK);
 
