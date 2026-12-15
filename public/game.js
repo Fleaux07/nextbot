@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { CELL, COLS, ROWS, SIZE_X, SIZE_Z, WALL_H, CRATE_H, GRID, center, heightAt, toCell } from './map.js';
+import { BUILDING, BUILDING_H, CEILING, CELL, COLS, ROWS, SIZE_X, SIZE_Z, WALL_H, CRATE_H, GRID, center, heightAt, solid, toCell } from './map.js';
 import { BOT_HP, EYE, ORDER, PLAYER_HP, WEAPONS } from './weapons.js';
-import { createEffects, createPickups, createSounds, makeBar, makeWeapon } from './arsenal.js';
+import { createEffects, createPickups, createSounds, makeBar, makeStain, makeWeapon } from './arsenal.js';
 
 const $ = (id) => document.getElementById(id);
 const WALK = 6.5, SPRINT = 11.5, GRAVITY = 24, JUMP = 9, RADIUS = 0.4;
@@ -12,7 +12,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x9fb0bd);
-scene.fog = new THREE.Fog(0x9fb0bd, 18, 85);
+scene.fog = new THREE.Fog(0x9fb0bd, 25, 115);
 const camera = new THREE.PerspectiveCamera(78, 1, 0.1, 200);
 camera.rotation.order = 'YXZ';
 
@@ -22,7 +22,7 @@ sun.position.set(SIZE_X / 2 + 45, 70, SIZE_Z / 2 + 25);
 sun.target.position.set(SIZE_X / 2, 0, SIZE_Z / 2);
 sun.castShadow = true;
 sun.shadow.mapSize.set(4096, 4096);
-Object.assign(sun.shadow.camera, { left: -75, right: 75, top: 75, bottom: -75, far: 200 });
+Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, far: 260 });
 sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
 
@@ -82,6 +82,70 @@ function addBoxes(char, height, map) {
 }
 addBoxes('#', WALL_H, wallTex);
 addBoxes('c', CRATE_H, crateTex);
+
+// ---------- Immeuble : rez-de-chaussée ouvert, étages pleins au-dessus ----------
+{
+  const { x0, x1, z0, z1 } = BUILDING;
+  const w = x1 - x0, d = z1 - z0, h = BUILDING_H - CEILING;
+  const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+
+  const plaster = canvasTexture(128, (g, s) => {
+    speckle(g, s, '#b7aa95', 300, .04);
+    g.fillStyle = '#6d6254'; g.fillRect(0, s - 12, s, 12); // plinthe
+  });
+  addBoxes('B', CEILING, plaster);
+
+  // Une case de façade = une fenêtre de 4 x 4,4 ; 4 x 4 cases pour varier les vitres.
+  const facade = (across) => canvasTexture(512, (g, s) => {
+    speckle(g, s, '#9c5f49', 4000, .09);
+    const c = s / 4;
+    for (let y = 0; y < 4; y++) {
+      g.fillStyle = '#cfc4b0'; g.fillRect(0, y * c + c - 10, s, 10);
+      for (let x = 0; x < 4; x++) {
+        g.fillStyle = '#e4dccb'; g.fillRect(x * c + 28, y * c + 22, c - 56, c - 52);
+        g.fillStyle = Math.random() < .3 ? '#ffdf94' : '#35495a'; g.fillRect(x * c + 35, y * c + 29, c - 70, c - 66);
+        g.fillStyle = '#e4dccb'; g.fillRect(x * c + c / 2 - 2, y * c + 29, 4, c - 66);
+      }
+    }
+  }, across / (CELL * 4), 1);
+  const lambert = (o) => new THREE.MeshLambertMaterial(o);
+  const sideX = lambert({ map: facade(d) }), sideZ = lambert({ map: facade(w) });
+  const roof = lambert({ color: 0x6b6a67 }), ceiling = lambert({ color: 0xd8d2c6, emissive: 0x5a554a });
+  const add = (geo, mat, x, y, z) => {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = mesh.receiveShadow = true;
+    scene.add(mesh);
+    return mesh;
+  };
+  add(new THREE.BoxGeometry(w, h, d), [sideX, sideX, roof, ceiling, sideZ, sideZ], mx, CEILING + h / 2, mz);
+
+  // Toit : rebord, cage d'escalier et climatiseurs
+  for (const s of [-1, 1]) {
+    add(new THREE.BoxGeometry(w + .6, 1, .6), roof, mx, BUILDING_H + .5, mz + s * d / 2);
+    add(new THREE.BoxGeometry(.6, 1, d + .6), roof, mx + s * w / 2, BUILDING_H + .5, mz);
+    add(new THREE.BoxGeometry(3, 1.6, 2.4), lambert({ color: 0xa9adb0 }), mx + s * w / 4, BUILDING_H + .8, mz - s * d / 4);
+  }
+  add(new THREE.BoxGeometry(6, 3.4, 5), lambert({ color: 0x8d5643 }), mx, BUILDING_H + 1.7, mz);
+
+  const tiles = canvasTexture(128, (g, s) => {
+    speckle(g, s, '#8f8a80', 300, .08);
+    g.fillStyle = 'rgba(0,0,0,.16)'; g.fillRect(0, 0, s / 2, s / 2); g.fillRect(s / 2, s / 2, s / 2, s / 2);
+  }, w / CELL, d / CELL);
+  const floor = add(new THREE.PlaneGeometry(w, d), lambert({ map: tiles }), mx, 0.02, mz);
+  floor.rotation.x = -Math.PI / 2;
+  floor.castShadow = false;
+
+  // Éclairage intérieur
+  for (const [lx, lz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+    const x = mx + lx * w / 4, z = mz + lz * d / 4;
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(2, .08, .6), new THREE.MeshBasicMaterial({ color: 0xfff4d6 }));
+    lamp.position.set(x, CEILING - .04, z);
+    const light = new THREE.PointLight(0xffe2b0, 30, 16);
+    light.position.set(x, CEILING - 1, z);
+    scene.add(lamp, light);
+  }
+}
 sun.shadow.autoUpdate = false; // la map ne bouge pas
 sun.shadow.needsUpdate = true;
 
@@ -214,15 +278,23 @@ function removeBot(id) {
 const others = new Map(); // id -> { group, tx, ty, tz, yaw }
 let names = new Map();
 const bodyGeo = new THREE.CapsuleGeometry(0.4, 0.9, 6, 14);
-const visorGeo = new THREE.BoxGeometry(0.5, 0.2, 0.25);
+const eyeGeo = new THREE.SphereGeometry(0.13, 16, 12);
+const pupilGeo = new THREE.SphereGeometry(0.06, 12, 8);
+const eyeMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+const pupilMat = new THREE.MeshLambertMaterial({ color: 0x111111 });
 
 function addOther(id) {
   const group = new THREE.Group();
   const color = new THREE.Color().setHSL((id * 0.381) % 1, 0.75, 0.5);
   const body = new THREE.Mesh(bodyGeo, new THREE.MeshLambertMaterial({ color }));
   body.position.y = 0.85;
-  const visor = new THREE.Mesh(visorGeo, new THREE.MeshLambertMaterial({ color: 0x111111 }));
-  visor.position.set(0, 1.35, -0.33);
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    eye.position.set(side * 0.15, 1.35, -0.31);
+    const pupil = new THREE.Mesh(pupilGeo, pupilMat);
+    pupil.position.set(side * 0.15, 1.35, -0.41);
+    group.add(eye, pupil);
+  }
   const c = document.createElement('canvas');
   c.width = 512; c.height = 96;
   const g = c.getContext('2d');
@@ -238,16 +310,16 @@ function addOther(id) {
   const hand = new THREE.Group();
   hand.position.set(0.42, 1.05, -0.35);
   hand.scale.setScalar(1.3);
-  group.add(body, visor, tag, bar.group, hand);
+  group.add(body, tag, bar.group, hand);
   scene.add(group);
-  const o = { group, body, visor, tag, bar, hand, held: -1, fresh: true };
+  const o = { group, body, tag, bar, hand, held: -1, fresh: true };
   others.set(id, o);
   return o;
 }
 function removeOther(id) {
   const o = others.get(id);
   scene.remove(o.group);
-  o.body.material.dispose(); o.visor.material.dispose();
+  o.body.material.dispose();
   o.tag.material.map.dispose(); o.tag.material.dispose();
   o.bar.dispose();
   others.delete(id);
@@ -256,7 +328,7 @@ function removeOther(id) {
 // ---------- Réseau ----------
 const me = { id: null, x: SIZE_X / 2, y: 0, z: SIZE_Z / 2, vy: 0, yaw: 0, pitch: 0, alive: false, grounded: true, stamina: 1, tired: false };
 const keys = new Set();
-let ws, joined = false, menuOpen = true, scareAudio = null, serverTime = 0;
+let ws, joined = false, menuOpen = true, scareAudio = null, serverTime = 0, version = null;
 
 // ---------- Armes du joueur ----------
 let ammo = {}, weapon = null, firing = false, nextShot = 0, kick = 0;
@@ -270,6 +342,57 @@ const viewModels = Object.fromEntries(ORDER.map((type) => {
 const grenades = new Map(); // id -> mesh
 const grenadeGeo = new THREE.SphereGeometry(0.13, 12, 8);
 const grenadeMat = new THREE.MeshLambertMaterial({ color: 0x2f3d1f });
+const tomatoMat = new THREE.MeshLambertMaterial({ color: 0xd8261a });
+
+// ---------- Vengeance : caméra sur le tueur et tomates ----------
+let revenge = null; // { id, at, yaw, angle, lookX, lookY, until, nextThrow }
+function startRevenge(m) {
+  const o = others.get(m.byId);
+  if (!o) return;
+  revenge = {
+    id: m.byId, at: o.group.position.clone(), yaw: o.yaw, angle: o.yaw, lookX: 0, lookY: 0,
+    until: performance.now() + m.wait, nextThrow: performance.now() + 300,
+  };
+  firing = false;
+  $('revengeText').textContent = `${m.by} t’a tué après ${(m.time / 1000).toFixed(1)} s`;
+  $('revenge').hidden = false;
+}
+function stopRevenge() {
+  revenge = null;
+  $('revenge').hidden = true;
+}
+function updateRevenge(now, dt) {
+  const r = revenge, o = others.get(r.id);
+  if (o?.alive) { r.at.copy(o.group.position); r.yaw = o.yaw; }
+  // La caméra reste devant le visage du tueur, avec un peu de retard quand il tourne.
+  const turn = Math.atan2(Math.sin(r.yaw - r.angle), Math.cos(r.yaw - r.angle));
+  r.angle += turn * (1 - Math.exp(-4 * dt));
+  const dx = -Math.sin(r.angle), dz = -Math.cos(r.angle), y = r.at.y + 1.7;
+  let dist = 0.6;
+  while (dist < 4.5 && !solid(r.at.x + dx * (dist + 0.4), y, r.at.z + dz * (dist + 0.4))) dist += 0.1;
+  camera.position.set(r.at.x + dx * dist, y, r.at.z + dz * dist);
+  const yaw = r.angle + Math.PI + r.lookX;
+  const pitch = Math.atan2(r.at.y + 1 - y, dist) + r.lookY;
+  camera.rotation.set(pitch, yaw, 0);
+  $('revengeTime').textContent = Math.max(0, Math.ceil((r.until - now) / 1000));
+
+  if (firing && !menuOpen && now >= r.nextThrow && o?.alive) {
+    r.nextThrow = now + 500;
+    const { x, y: cy, z } = camera.position;
+    send({ type: 'tomato', x, y: cy, z, yaw, pitch });
+    sounds.here('throw');
+  }
+}
+function addStain() {
+  const c = makeStain();
+  c.className = 'stain';
+  c.style.left = `${25 + Math.random() * 50}%`;
+  c.style.top = `${30 + Math.random() * 40}%`;
+  c.style.rotate = `${Math.random() * 30 - 15}deg`;
+  $('stains').append(c);
+  if ($('stains').children.length > 3) $('stains').firstChild.remove(); // l'écran n'est jamais caché en entier
+  setTimeout(() => c.remove(), 7000);
+}
 
 function equip(type) {
   weapon = type && ammo[type] > 0 ? type : null;
@@ -316,6 +439,7 @@ function connect() {
   ws.onclose = () => {
     me.alive = false;
     equip(null);
+    stopRevenge();
     if (joined) openMenu();
     $('status').textContent = 'Connexion perdue, nouvelle tentative…';
     setTimeout(connect, 2000);
@@ -325,6 +449,10 @@ const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
 const join = () => send({ type: 'join', name: $('nick').value });
 
 const handlers = {
+  hello(m) {
+    if (version && version !== m.version) location.reload(); // le jeu a été mis à jour
+    version = m.version;
+  },
   bots(m) {
     const ids = new Set(m.bots.map((b) => b.id));
     for (const id of [...bots.keys()]) if (!ids.has(id)) removeBot(id);
@@ -347,6 +475,8 @@ const handlers = {
     me.y = tallest(m.x, m.z, CRATE_H); // apparition possible sur une caisse
     me.yaw = openYaw(m.x, m.z);
     $('scare').hidden = true;
+    stopRevenge();
+    $('stains').replaceChildren();
     stopScareSound();
     ammo = {};
     equip(null);
@@ -372,6 +502,25 @@ const handlers = {
     }
     for (const end of m.ends) effects.tracer(from, new THREE.Vector3(...end));
   },
+  heal() {
+    sounds.here('pickup');
+    addFeed('Medkit ramassé, vie au maximum');
+  },
+  splat(m) {
+    const at = new THREE.Vector3(m.x, m.y, m.z);
+    effects.splat(at);
+    if (!joined) return;
+    sounds.at('splat', at);
+    if (m.on === me.id && m.eyes && me.alive) {
+      addStain();
+      sounds.here('splat');
+    }
+    if (m.by === me.id && m.on) {
+      $('hitmark').classList.toggle('kill', m.eyes);
+      pulse('hitmark', 1, m.eyes ? 600 : 200);
+      if (m.eyes) addFeed(`En plein dans les yeux de ${names.get(m.on) ?? 'ton tueur'} !`);
+    }
+  },
   boom(m) {
     const at = new THREE.Vector3(m.x, m.y, m.z);
     effects.boom(at);
@@ -386,8 +535,10 @@ const handlers = {
   killed(m) {
     me.alive = false;
     equip(null);
+    showHealth(0);
+    if (m.by) return startRevenge(m);
     $('scareImg').hidden = true;
-    $('scareText').textContent = `${m.by ? `${m.by} t’a tué` : 'Tu as sauté sur ta propre grenade'} après ${(m.time / 1000).toFixed(1)} s`;
+    $('scareText').textContent = `Tu as sauté sur ta propre grenade après ${(m.time / 1000).toFixed(1)} s`;
     $('scare').hidden = false;
   },
   caught(m) {
@@ -419,10 +570,10 @@ const handlers = {
     pickups.sync(m.k);
     const flying = new Set(m.g.map((g) => g[0]));
     for (const [id, mesh] of grenades) if (!flying.has(id)) { scene.remove(mesh); grenades.delete(id); }
-    for (const [id, x, y, z] of m.g) {
+    for (const [id, x, y, z, tomato] of m.g) {
       let mesh = grenades.get(id);
       if (!mesh) {
-        mesh = new THREE.Mesh(grenadeGeo, grenadeMat);
+        mesh = new THREE.Mesh(grenadeGeo, tomato ? tomatoMat : grenadeMat);
         mesh.position.set(x, y, z);
         grenades.set(id, mesh);
         scene.add(mesh);
@@ -631,6 +782,11 @@ $('view').addEventListener('click', () => { if (!menuOpen && !document.pointerLo
 addEventListener('mousemove', (e) => {
   // Sans capture de la souris (refusée par certains navigateurs), on regarde en glissant.
   if (menuOpen || (!document.pointerLockElement && !e.buttons)) return;
+  if (revenge) {
+    revenge.lookX = Math.max(-1, Math.min(1, revenge.lookX - e.movementX * 0.0022));
+    revenge.lookY = Math.max(-0.8, Math.min(0.8, revenge.lookY - e.movementY * 0.0022));
+    return;
+  }
   me.yaw -= e.movementX * 0.0022;
   me.pitch = Math.max(-1.5, Math.min(1.5, me.pitch - e.movementY * 0.0022));
 });
@@ -700,8 +856,11 @@ renderer.setAnimationLoop((now) => {
         sendMove();
       }
     }
-    camera.position.set(me.x, me.y + EYE, me.z);
-    camera.rotation.set(me.pitch, me.yaw, 0);
+    if (revenge) updateRevenge(now, dt);
+    else {
+      camera.position.set(me.x, me.y + EYE, me.z);
+      camera.rotation.set(me.pitch, me.yaw, 0);
+    }
     if (me.alive) fire(now);
     kick *= Math.exp(-12 * dt);
     if (weapon) {
@@ -711,8 +870,8 @@ renderer.setAnimationLoop((now) => {
     }
   } else { // vue tournante derrière le menu
     const a = now / 16000;
-    camera.position.set(SIZE_X / 2 + Math.cos(a) * 34, 17, SIZE_Z / 2 + Math.sin(a) * 34);
-    camera.lookAt(SIZE_X / 2, 0, SIZE_Z / 2);
+    camera.position.set(SIZE_X / 2 + Math.cos(a) * 52, 27, SIZE_Z / 2 + Math.sin(a) * 52);
+    camera.lookAt(SIZE_X / 2, 6, SIZE_Z / 2);
   }
 
   let nearest = Infinity;

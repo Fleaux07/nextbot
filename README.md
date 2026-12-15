@@ -23,7 +23,8 @@ visiteur (un onglet ouvert sur le menu compte), et à chaque démarrage du serve
 
 ## Modifier la map
 
-Elle est dessinée en texte dans `public/map.js` : `#` mur, `c` caisse, `.` sol.
+Elle est dessinée en texte dans `public/map.js` : `#` mur, `c` caisse, `.` sol,
+`B` mur de l'immeuble, `i` intérieur de l'immeuble (et ses portes).
 Garde des lignes de même longueur, un contour de murs, et aucune zone fermée.
 
 ## Lancer les tests

@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { WebSocketServer } from 'ws';
-import { SIZE_X, SIZE_Z, center, heightAt, toCell } from './public/map.js';
-import { BOT_HP, EYE, ORDER, PLAYER_HP, SPOTS, WEAPONS } from './public/weapons.js';
+import { SIZE_X, SIZE_Z, center, heightAt, solid, toCell } from './public/map.js';
+import { BOT_HP, EYE, ORDER, PICKUPS, PLAYER_HP, WEAPONS } from './public/weapons.js';
 import { farSpawn, moveBot } from './bots.js';
-import { blastDamage, castShot, createGrenade, direction, stepGrenade } from './combat.js';
+import { blastDamage, castShot, createGrenade, createTomato, direction, stepGrenade, stepTomato } from './combat.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const ADMIN_CODE = process.env.ADMIN_CODE || '';
@@ -26,7 +26,9 @@ const CATCH_DIST = 1.6;
 const RESPAWN_MS = 3000;
 const SAFE_MS = 3000;
 const BOT_RESPAWN_MS = 15000;
-const PICKUP_MS = 15000; // délai avant qu'une arme ramassée réapparaisse
+const REVENGE_MS = 5000; // tué par un joueur : temps passé à lui lancer des tomates
+const TOMATO_MS = 500;
+const PICKUP_MS = 15000; // délai avant qu'une arme ou un medkit ramassé réapparaisse
 const REWIND_MS = 400; // compensation maximale du décalage réseau pour les tirs
 
 fs.rmSync(FILES, { recursive: true, force: true });
@@ -113,8 +115,9 @@ const wss = new WebSocketServer({ server, maxPayload: 2048 });
 const players = new Map(); // ws -> joueur
 let bots = [];
 let grenades = [];
+let tomatoes = [];
 let history = []; // positions récentes, pour juger un tir sur ce que le tireur voyait
-const pickups = SPOTS.map(([type, cx, cz]) => ({ type, x: center(cx), y: heightAt(cx, cz), z: center(cz), readyAt: 0 }));
+const pickups = PICKUPS.map(([type, cx, cz]) => ({ type, x: center(cx), y: heightAt(cx, cz), z: center(cz), readyAt: 0 }));
 let nextId = 1;
 
 const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
@@ -122,6 +125,10 @@ function broadcast(msg) {
   const data = JSON.stringify(msg);
   for (const ws of wss.clients) if (ws.readyState === 1) ws.send(data);
 }
+
+// Empreinte des fichiers du jeu : une page ouverte avant une mise à jour se recharge en se reconnectant.
+const VERSION = fs.readdirSync(path.join(ROOT, 'public')).sort()
+  .reduce((h, f) => h.update(fs.readFileSync(path.join(ROOT, 'public', f))), createHash('sha256')).digest('hex').slice(0, 12);
 
 const botsMsg = () => ({ type: 'bots', bots: roster(), custom: custom.length > 0, locked: !!ADMIN_CODE });
 const namesMsg = () => ({ type: 'players', players: [...players.values()].map((p) => ({ id: p.id, name: p.name })) });
@@ -135,7 +142,7 @@ function syncBots() {
 function spawn(ws, p) {
   const now = Date.now();
   Object.assign(p, farSpawn(bots.filter((b) => !b.deadUntil)), {
-    y: 0, alive: true, since: now, safeUntil: now + SAFE_MS, hp: PLAYER_HP, weapon: null, nextShot: 0,
+    y: 0, alive: true, killer: null, since: now, safeUntil: now + SAFE_MS, hp: PLAYER_HP, weapon: null, nextShot: 0,
     ammo: Object.fromEntries(ORDER.map((w) => [w, 0])),
   });
   send(ws, { type: 'spawn', x: p.x, z: p.z });
@@ -160,10 +167,12 @@ function bodies(now, snap = null) {
   return list;
 }
 
-function killPlayer(p, now, msg) {
+function killPlayer(p, now, msg, killer = null) {
   p.alive = false;
-  p.diedAt = now;
-  send(p.ws, { ...msg, time: now - p.since });
+  p.killer = killer;
+  p.nextTomato = 0;
+  p.respawnAt = now + (killer ? REVENGE_MS : RESPAWN_MS);
+  send(p.ws, { ...msg, time: now - p.since, wait: p.respawnAt - now });
 }
 
 // Inflige des dégâts ; by = joueur responsable.
@@ -178,7 +187,8 @@ function hurt(target, damage, by, now) {
     send(player.ws, { type: 'hurt' });
     if (killed) {
       player.hp = 0;
-      killPlayer(player, now, { type: 'killed', by: player === by ? null : by.name });
+      if (player === by) killPlayer(player, now, { type: 'killed', by: null });
+      else killPlayer(player, now, { type: 'killed', by: by.name, byId: by.id }, by);
     }
   } else {
     if (bot.deadUntil) return;
@@ -236,11 +246,36 @@ function updateGrenades(dt, now) {
   });
 }
 
+// Un mort lance une tomate sur son tueur, depuis la caméra qui le suit.
+function throwTomato(p, m) {
+  const now = Date.now(), k = p.killer;
+  if (!k?.alive || now < p.nextTomato || ![m.x, m.y, m.z, m.yaw, m.pitch].every(Number.isFinite)) return;
+  if (Math.hypot(m.x - k.x, m.y - k.y, m.z - k.z) > 8 || solid(m.x, m.y, m.z)) return;
+  p.nextTomato = now + TOMATO_MS * 0.8;
+  tomatoes.push({ ...createTomato(m, direction(m.yaw, m.pitch)), id: nextId++, by: p, target: k });
+}
+
+function updateTomatoes(dt) {
+  tomatoes = tomatoes.filter((t) => {
+    const hit = stepTomato(t, dt, t.target.alive ? t.target : null);
+    if (!hit) return true;
+    broadcast({ type: 'splat', x: round(t.x), y: round(t.y), z: round(t.z), by: t.by.id, on: hit.body ? t.target.id : null, eyes: hit.eyes });
+    return false;
+  });
+}
+
 function updatePickups(p, now) {
   for (const k of pickups) {
-    if (now < k.readyAt || p.ammo[k.type] >= WEAPONS[k.type].max) continue;
+    const medkit = k.type === 'medkit';
+    const full = medkit ? p.hp >= PLAYER_HP : p.ammo[k.type] >= WEAPONS[k.type].max;
+    if (now < k.readyAt || full) continue;
     if (Math.hypot(p.x - k.x, p.z - k.z) > 1.4 || Math.abs(p.y - k.y) > 1) continue;
     k.readyAt = now + PICKUP_MS;
+    if (medkit) {
+      p.hp = PLAYER_HP;
+      send(p.ws, { type: 'heal' });
+      continue;
+    }
     p.ammo[k.type] = WEAPONS[k.type].max;
     send(p.ws, { type: 'ammo', ammo: p.ammo, got: k.type });
   }
@@ -252,6 +287,7 @@ wss.on('connection', (ws) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('error', () => {});
+  send(ws, { type: 'hello', version: VERSION });
   send(ws, botsMsg());
   send(ws, namesMsg());
 
@@ -275,6 +311,8 @@ wss.on('connection', (ws) => {
       p.weapon = ORDER.includes(m.weapon) && p.ammo[m.weapon] > 0 ? m.weapon : null;
     } else if (m?.type === 'shoot' && p?.alive) {
       shoot(p, m);
+    } else if (m?.type === 'tomato' && p && !p.alive) {
+      throwTomato(p, m);
     }
   });
 
@@ -286,7 +324,7 @@ setInterval(() => {
   const now = Date.now();
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (!players.size) { grenades = []; history = []; return; }
+  if (!players.size) { grenades = []; tomatoes = []; history = []; return; }
 
   for (const b of bots) {
     if (b.deadUntil && now > b.deadUntil) {
@@ -297,6 +335,7 @@ setInterval(() => {
   const living = bots.filter((b) => !b.deadUntil);
   for (const b of living) moveBot(b, prey, living, dt);
   updateGrenades(dt, now);
+  updateTomatoes(dt);
 
   for (const [ws, p] of players) {
     if (p.alive) {
@@ -304,7 +343,7 @@ setInterval(() => {
       updatePickups(p, now);
       const hit = prey.includes(p) && bots.find((b) => !b.deadUntil && Math.hypot(b.x - p.x, b.z - p.z) < CATCH_DIST);
       if (hit) killPlayer(p, now, { type: 'caught', bot: hit.id });
-    } else if (now - p.diedAt > RESPAWN_MS) {
+    } else if (now >= p.respawnAt) {
       spawn(ws, p);
     }
   }
@@ -323,7 +362,7 @@ setInterval(() => {
     p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? 1 : 0, p.alive ? now - p.since : 0, p.best,
       p.hp, p.kills, ORDER.indexOf(p.weapon)]),
     b: bots.map((b) => [b.id, r(b.x), r(b.z), b.deadUntil ? 0 : b.hp]),
-    g: grenades.map((g) => [g.id, r(g.x), r(g.y), r(g.z)]),
+    g: [...grenades, ...tomatoes].map((g) => [g.id, r(g.x), r(g.y), r(g.z), tomatoes.includes(g) ? 1 : 0]),
     k: pickups.map((k) => (now >= k.readyAt ? 1 : 0)),
   });
 }, TICK);

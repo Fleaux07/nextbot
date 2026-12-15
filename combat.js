@@ -1,11 +1,9 @@
 // Calculs de tir et de grenade (sans réseau, donc faciles à tester).
-import { heightAt, toCell } from './public/map.js';
+import { solid } from './public/map.js';
 
 const RANGE = 90;
 const GRAVITY = 16;
 const FUSE = 2; // secondes avant explosion
-
-export const solid = (x, y, z) => y < heightAt(toCell(x), toCell(z));
 
 export function direction(yaw, pitch, spread = 0) {
   const a = yaw + (Math.random() - 0.5) * 2 * spread;
@@ -90,4 +88,32 @@ export function blastDamage(g, c, radius, damage) {
     if (rayMap({ x: g.x, y: g.y + 0.05, z: g.z }, d, len) < len - 0.15) return 0;
   }
   return Math.round(damage * (1 - dist / radius));
+}
+
+// ---------- Tomates ----------
+const EYES_Y = 1.35; // hauteur des yeux du personnage
+
+export function createTomato(o, d) {
+  return { x: o.x, y: o.y, z: o.z, vx: d.x * 18, vy: d.y * 18 + 1, vz: d.z * 18, age: 0 };
+}
+
+// Avance une tomate. Renvoie null tant qu'elle vole, sinon { body, eyes } : ce qu'elle a touché.
+export function stepTomato(t, dt, target) {
+  const n = 10, s = dt / n;
+  for (let i = 0; i < n; i++) {
+    t.age += s;
+    t.vy -= 8 * s;
+    t.x += t.vx * s; t.y += t.vy * s; t.z += t.vz * s;
+    if (target) {
+      const dx = t.x - target.x, dz = t.z - target.z, dist = Math.hypot(dx, dz);
+      const h = t.y - target.y;
+      if (dist < 0.5 && h > 0 && h < 1.8) {
+        // Les yeux sont devant : la tomate doit arriver de face et à la bonne hauteur.
+        const front = (-Math.sin(target.yaw) * dx - Math.cos(target.yaw) * dz) / (dist || 1);
+        return { body: true, eyes: front > 0.6 && Math.abs(h - EYES_Y) < 0.22 };
+      }
+    }
+    if (t.y <= 0 || solid(t.x, t.y, t.z) || t.age > 3) return { body: false, eyes: false };
+  }
+  return null;
 }

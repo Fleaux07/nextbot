@@ -74,3 +74,10 @@ dd { margin: 0; }
 @keyframes scare { from { transform: scale(1) translate(-1%, 1%); } to { transform: scale(1.18) translate(1%, -1%); } }
 @media (prefers-reduced-motion: reduce) { #scareImg { animation: none; } }
 @media (max-width: 720px) { #menu { grid-template-columns: minmax(0, 520px); align-content: start; } .row { grid-template-columns: 1fr; } }
+
+/* Vengeance */
+#revenge { position: absolute; top: 92px; left: 16px; right: 16px; text-align: center; font-size: 18px; }
+#revenge b { display: block; font: 400 34px/1.2 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; color: var(--y); }
+#stains { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+.stain { position: absolute; width: 75vmin; height: 75vmin; margin: -37.5vmin; animation: stain 7s ease-in forwards; }
+@keyframes stain { 0% { transform: scale(.3); } 2% { transform: scale(1); } 65% { opacity: .97; transform: none; } 100% { opacity: 0; transform: translateY(6vmin); } }

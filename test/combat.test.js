@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blastDamage, castShot, createGrenade, direction, stepGrenade } from '../combat.js';
-import { center, isWall, toCell } from '../public/map.js';
-import { SPOTS, WEAPONS } from '../public/weapons.js';
+import { blastDamage, castShot, createGrenade, createTomato, direction, stepGrenade, stepTomato } from '../combat.js';
+import { BUILDING_H, CEILING, center, heightAt, isWall, solid, toCell } from '../public/map.js';
+import { PICKUPS, SPOTS, WEAPONS } from '../public/weapons.js';
 
 const cible = (cx, cz) => ({ x: center(cx), y: 0, z: center(cz), r: 0.5, h: 1.8 });
 const oeil = (cx, cz) => ({ x: center(cx), y: 1.65, z: center(cz) });
@@ -13,6 +13,13 @@ test('les armes apparaissent hors des murs', () => {
     assert.ok(WEAPONS[type]);
     assert.equal(isWall(cx, cz), false, `${type} en ${cx},${cz}`);
   }
+});
+
+test('les medkits sont au sol et rien n’est superposé', () => {
+  const medkits = PICKUPS.filter(([type]) => type === 'medkit');
+  assert.ok(medkits.length > 0);
+  for (const [, cx, cz] of medkits) assert.equal(heightAt(cx, cz), 0, `medkit en ${cx},${cz}`);
+  assert.equal(new Set(PICKUPS.map(([, cx, cz]) => `${cx},${cz}`)).size, PICKUPS.length);
 });
 
 test('une balle touche la cible la plus proche', () => {
@@ -53,4 +60,31 @@ test('une explosion blesse selon la distance, pas à travers un mur', () => {
   assert.ok(pres > moyen && moyen > 0);
   assert.equal(blastDamage(g, cible(9, 1), 6.5, 160), 0);
   assert.equal(blastDamage({ x: center(1) + 1.5, y: 0.2, z: center(2) }, cible(3, 3), 20, 160), 0);
+});
+
+test('dans l’immeuble, le plafond arrête les balles', () => {
+  assert.equal(solid(center(14), 2, center(14)), false);
+  assert.equal(solid(center(14), CEILING + 1, center(14)), true);
+  const { end } = castShot(oeil(14, 14), direction(0, Math.PI / 2 - 0.01), []);
+  assert.ok(end.y > CEILING - 0.2 && end.y < CEILING + 0.2);
+  assert.ok(CEILING < BUILDING_H);
+});
+
+// Le tueur est en (5,1) et regarde vers l'ouest, donc vers le lanceur placé en (4,1).
+const lance = (hauteur, yaw) => {
+  const tueur = { x: center(5), y: 0, z: center(1), yaw };
+  const t = createTomato({ x: center(4), y: hauteur, z: center(1) }, EST);
+  for (let i = 0; i < 100; i++) {
+    const touche = stepTomato(t, 0.05, tueur);
+    if (touche) return touche;
+  }
+  return null;
+};
+
+test('une tomate dans les yeux, sur le corps ou dans le dos', () => {
+  const face = Math.PI / 2, dos = -Math.PI / 2;
+  assert.deepEqual(lance(1.35, face), { body: true, eyes: true });
+  assert.deepEqual(lance(0.8, face), { body: true, eyes: false });
+  assert.deepEqual(lance(1.35, dos), { body: true, eyes: false });
+  assert.deepEqual(lance(2.6, face), { body: false, eyes: false });
 });

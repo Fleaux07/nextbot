@@ -1,7 +1,7 @@
 // Côté visuel et sonore des armes : modèles 3D, traînées de balles, explosions, barres de vie.
 import * as THREE from 'three';
 import { center, heightAt } from './map.js';
-import { SPOTS } from './weapons.js';
+import { PICKUPS } from './weapons.js';
 
 // ---------- Modèles (le canon pointe vers -z) ----------
 const mats = {
@@ -43,16 +43,30 @@ export function makeWeapon(type) {
   return group;
 }
 
-// ---------- Armes posées dans la map ----------
+// ---------- Armes et medkits posés dans la map ----------
 export function createPickups(scene) {
   const ringGeo = new THREE.RingGeometry(.7, .85, 32).rotateX(-Math.PI / 2);
   const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd21f });
-  const items = SPOTS.map(([type, cx, cz]) => {
+  const healMat = new THREE.MeshBasicMaterial({ color: 0x4fe06a });
+  const medkitTex = new THREE.TextureLoader().load('medkit.png');
+  medkitTex.colorSpace = THREE.SRGBColorSpace;
+  const medkitMat = new THREE.SpriteMaterial({ map: medkitTex, alphaTest: 0.1 });
+  const items = PICKUPS.map(([type, cx, cz]) => {
     const spot = new THREE.Group();
-    const gun = makeWeapon(type);
-    gun.scale.setScalar(2.2);
-    spot.add(gun, new THREE.Mesh(ringGeo, ringMat));
-    spot.children[1].position.y = .03;
+    let gun = null;
+    if (type === 'medkit') { // simple image posée au sol, toujours face au joueur
+      const image = new THREE.Sprite(medkitMat);
+      image.scale.set(1.3, 1.3, 1);
+      image.position.y = 0.42;
+      spot.add(image);
+    } else {
+      gun = makeWeapon(type);
+      gun.scale.setScalar(2.2);
+      spot.add(gun);
+    }
+    const ring = new THREE.Mesh(ringGeo, type === 'medkit' ? healMat : ringMat);
+    ring.position.y = .06;
+    spot.add(ring);
     spot.position.set(center(cx), heightAt(cx, cz), center(cz));
     scene.add(spot);
     return { spot, gun };
@@ -61,6 +75,7 @@ export function createPickups(scene) {
     sync: (flags) => flags.forEach((on, i) => { items[i].spot.visible = !!on; }),
     update(now) {
       for (const { gun } of items) {
+        if (!gun) continue;
         gun.rotation.y = now / 900;
         gun.position.y = .9 + Math.sin(now / 400) * .12;
       }
@@ -120,6 +135,17 @@ export function createEffects(scene) {
         });
       }
     },
+    splat(at) {
+      for (let i = 0; i < 9; i++) {
+        const v = new THREE.Vector3(Math.random() - .5, Math.random() * .9, Math.random() - .5).multiplyScalar(2.4);
+        const size = .04 + Math.random() * .07;
+        add(ballGeo, i % 4 ? 0xc81e12 : 0x5f9a2c, .5, (m, k) => {
+          m.position.copy(at).addScaledVector(v, k * .5);
+          m.position.y -= k * k * .6;
+          m.scale.setScalar(size * (1 - k * .5));
+        });
+      }
+    },
     update(dt) {
       for (let i = list.length - 1; i >= 0; i--) {
         const e = list[i];
@@ -157,7 +183,7 @@ export function createSounds(listener, scene) {
   };
   const buffers = {
     pistol: noise(.25, 22, .6, 160, .6), rifle: noise(.18, 30, .7, 130, .5), shotgun: noise(.5, 10, .4, 90, .8),
-    launcher: noise(.3, 14, .12, 110, .8), boom: noise(1.6, 3, .1, 55, 1), pickup: beep(520, 780), empty: beep(140, 120),
+    launcher: noise(.3, 14, .12, 110, .8), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), empty: beep(140, 120),
   };
   // Sons enregistrés (assets/sound) ; les sons synthétisés servent de secours.
   const gains = { pistol: 0.6, rifle: 0.55, shotgun: 0.7, boom: 0.6 };
@@ -223,4 +249,44 @@ export function createSounds(listener, scene) {
       }
     },
   };
+}
+
+// ---------- Tache de tomate sur l'écran ----------
+export function makeStain() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 600;
+  const g = c.getContext('2d');
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const blob = (x, y, r, wobble) => {
+    const n = 18, pts = Array.from({ length: n }, (_, i) => {
+      const a = (i / n) * Math.PI * 2, d = r * rand(1 - wobble, 1 + wobble);
+      return [x + Math.cos(a) * d, y + Math.sin(a) * d];
+    });
+    g.beginPath();
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % n], mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+      if (i) g.quadraticCurveTo(...p, ...mid); else g.moveTo(...mid);
+    });
+    const p = pts[0], q = pts[1];
+    g.quadraticCurveTo(...p, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+    g.fill();
+  };
+  g.fillStyle = '#b3160c';
+  blob(300, 260, 175, .22);
+  for (let i = 0; i < 16; i++) { // éclaboussures
+    const a = rand(0, 7), d = rand(190, 275);
+    blob(300 + Math.cos(a) * d, 260 + Math.sin(a) * d * .9, rand(6, 24), .2);
+  }
+  for (let i = 0; i < 5; i++) { // coulures
+    const x = rand(180, 420), w = rand(8, 17), y = rand(470, 570);
+    g.fillRect(x - w / 2, 300, w, y - 300);
+    blob(x, y, w * .9, .1);
+  }
+  g.fillStyle = '#d63a24';
+  blob(285, 245, 110, .28);
+  g.fillStyle = '#f0cf7a';
+  for (let i = 0; i < 14; i++) { // pépins
+    g.beginPath(); g.ellipse(rand(200, 390), rand(170, 350), 8, 4, rand(0, 3), 0, 7); g.fill();
+  }
+  return c;
 }

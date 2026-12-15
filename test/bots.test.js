@@ -23,3 +23,22 @@ test('le bot rejoint le joueur sans traverser de mur', () => {
   }
   assert.ok(distance() <= 1.6);
 });
+
+test('toutes les cases libres de la map sont reliées', () => {
+  const vues = new Set(['1,1']), file = [[1, 1]];
+  for (const [x, z] of file)
+    for (const [a, c] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const cle = `${x + a},${z + c}`;
+      if (!isWall(x + a, z + c) && !vues.has(cle)) { vues.add(cle); file.push([x + a, z + c]); }
+    }
+  const libres = GRID.flatMap((ligne, z) => [...ligne].filter((_, x) => !isWall(x, z))).length;
+  assert.equal(vues.size, libres);
+});
+
+test('le bot entre dans l’immeuble pour attraper un joueur', () => {
+  const bot = { x: center(1), z: center(28), speed: 10, goal: null };
+  const joueur = { x: center(18), z: center(12) };
+  const distance = () => Math.hypot(bot.x - joueur.x, bot.z - joueur.z);
+  for (let i = 0; i < 1000 && distance() > 1.6; i++) moveBot(bot, [joueur], [bot], 0.05);
+  assert.ok(distance() <= 1.6);
+});

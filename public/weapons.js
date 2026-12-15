@@ -14,8 +14,14 @@ export const EYE = 1.65;
 
 // Où apparaissent les armes : [arme, colonne, ligne] sur la grille de map.js
 export const SPOTS = [
-  ['pistol', 1, 1], ['pistol', 22, 1], ['pistol', 1, 22], ['pistol', 22, 22],
-  ['rifle', 15, 7], ['rifle', 8, 16],
-  ['shotgun', 17, 4], ['shotgun', 2, 11], ['shotgun', 18, 18],
-  ['launcher', 10, 12], ['launcher', 10, 3],
+  ['pistol', 1, 1], ['pistol', 28, 1], ['pistol', 1, 28], ['pistol', 28, 28],
+  ['rifle', 14, 8], ['rifle', 15, 21],
+  ['shotgun', 4, 4], ['shotgun', 25, 16], ['shotgun', 8, 24],
+  ['launcher', 14, 14], ['launcher', 13, 2], // dans l'immeuble, et sur une caisse au nord
 ];
+
+// Où apparaissent les medkits : [colonne, ligne]. Ils rendent toute la vie.
+export const MEDKITS = [[18, 17], [4, 15], [25, 13], [11, 4], [16, 24], [26, 27]];
+
+// Tout ce qui se ramasse, dans l'ordre utilisé par le serveur et le client.
+export const PICKUPS = [...SPOTS, ...MEDKITS.map(([cx, cz]) => ['medkit', cx, cz])];
