@@ -13,6 +13,8 @@ const mats = {
 const box = (mat, w, h, d, x, y, z, rx = 0) => ({ geo: new THREE.BoxGeometry(w, h, d), mat, pos: [x, y, z], rx });
 const tube = (mat, r, len, x, y, z) => ({ geo: new THREE.CylinderGeometry(r, r, len, 16), mat, pos: [x, y, z], rx: Math.PI / 2 });
 
+const cone = (mat, r, len, x, y, z, rx = -Math.PI / 2) => ({ geo: new THREE.ConeGeometry(r, len, 16), mat, pos: [x, y, z], rx });
+
 const PARTS = {
   pistol: [
     box('steel', .05, .06, .28, 0, .03, -.08), box('dark', .045, .04, .22, 0, -.02, -.05),
@@ -31,7 +33,26 @@ const PARTS = {
     tube('green', .065, .4, 0, .02, -.33), tube('dark', .072, .04, 0, .02, -.53), tube('dark', .11, .18, 0, 0, -.05),
     box('green', .06, .09, .3, 0, 0, .17), box('dark', .045, .15, .06, 0, -.12, .12, .25),
   ],
+  rpg: [
+    tube('steel', .035, .95, 0, 0, -.05), tube('wood', .055, .3, 0, 0, .05), cone('dark', .07, .16, 0, 0, .5, Math.PI / 2),
+    tube('green', .075, .16, 0, 0, -.56), cone('green', .075, .2, 0, 0, -.74), box('dark', .04, .16, .06, 0, -.11, .0, .2),
+    box('dark', .04, .14, .05, 0, -.1, -.22, .2), box('dark', .02, .08, .03, .03, .07, -.15),
+  ],
 };
+// Roquette en vol, la pointe vers +z (pour lookAt).
+const flame = new THREE.MeshBasicMaterial({ color: 0xffb03a });
+export function makeRocket() {
+  const group = new THREE.Group();
+  for (const [geo, mat, z, rx] of [[new THREE.CylinderGeometry(.09, .09, .5, 12), mats.green, 0, Math.PI / 2],
+    [new THREE.ConeGeometry(.12, .3, 12), mats.dark, .38, Math.PI / 2], [new THREE.ConeGeometry(.1, .55, 10), flame, -.5, -Math.PI / 2]]) {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.z = z;
+    mesh.rotation.x = rx;
+    group.add(mesh);
+  }
+  return group;
+}
+
 // Livre de CEJM : des pages entre deux couvertures illustrées.
 const cover = new THREE.TextureLoader().load('images/cejmlivre.jpg');
 cover.colorSpace = THREE.SRGBColorSpace;
@@ -132,6 +153,7 @@ export function createEffects(scene) {
   const list = [];
   const lineGeo = new THREE.BoxGeometry(.025, .025, 1);
   const ballGeo = new THREE.SphereGeometry(1, 20, 14);
+  const lineCube = new THREE.BoxGeometry(1, 1, 1);
   const add = (geo, color, life, update) => {
     const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
     scene.add(mesh);
@@ -157,6 +179,26 @@ export function createEffects(scene) {
           m.scale.setScalar(.5 + k * 1.1);
           m.material.opacity = .55 * (1 - k);
         });
+      }
+    },
+    smoke(at) {
+      add(ballGeo, 0xd9d5cc, .7, (m, k) => { m.scale.setScalar(.1 + k * .35); m.material.opacity = .5 * (1 - k); }).position.copy(at);
+    },
+    // Mur qui s'écroule : des blocs qui tombent et de la poussière.
+    rubble(x, z, height) {
+      for (let i = 0; i < 18; i++) {
+        const from = new THREE.Vector3(x + (Math.random() - .5) * 3.4, Math.random() * height, z + (Math.random() - .5) * 3.4);
+        const v = new THREE.Vector3(from.x - x, 1 + Math.random() * 3, from.z - z).multiply(new THREE.Vector3(1.8, 1.5, 1.8));
+        const size = .35 + Math.random() * .6, life = 1.4 + Math.random() * .8;
+        add(lineCube, i % 3 ? 0xa9a396 : 0x8b867a, life, (m, k) => {
+          const t = k * life;
+          m.position.copy(from).addScaledVector(v, Math.min(t, 1));
+          m.position.y = Math.max(size / 2, from.y + v.y * t - 11 * t * t);
+          m.rotation.set(i + Math.min(t, 1) * 4, i * 2, Math.min(t, 1) * 3);
+          m.scale.setScalar(size);
+          m.material.opacity = Math.min(1, (1 - k) * 3);
+        });
+        if (i % 3 === 0) add(ballGeo, 0xc4beb0, 1.5, (m, k) => { m.position.copy(from); m.scale.setScalar(.6 + k * 1.6); m.material.opacity = .4 * (1 - k); });
       }
     },
     splat(at) {
@@ -207,7 +249,7 @@ export function createSounds(listener, scene) {
   };
   const buffers = {
     pistol: noise(.25, 22, .6, 160, .6), rifle: noise(.18, 30, .7, 130, .5), shotgun: noise(.5, 10, .4, 90, .8),
-    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), smack: noise(.28, 15, .55, 130, 1),
+    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), rpg: noise(.7, 6, .3, 70, .8), clang: noise(.45, 9, .35, 75, .9), coin: beep(880, 1320), smack: noise(.28, 15, .55, 130, 1),
   };
   // Sons enregistrés (assets/sound) ; les sons synthétisés servent de secours.
   const gains = { pistol: 0.6, rifle: 0.55, shotgun: 0.7, boom: 0.6 };

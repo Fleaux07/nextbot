@@ -1,5 +1,5 @@
 // Déplacement des nextbots : recherche de chemin (étages compris) + ligne de vue.
-import { CELL, COLS, ROWS, SIZE_X, SIZE_Z, cellAt, center, floorAt, isWall, obstructed, spans } from './public/map.js';
+import { CELL, COLS, ROWS, broken, SIZE_X, SIZE_Z, cellAt, center, floorAt, isWall, obstructed, spans } from './public/map.js';
 
 const RADIUS = 1;
 const HEAD = 3; // hauteur libre nécessaire
@@ -34,8 +34,10 @@ export function clearLine(a, b, r = RADIUS) {
 
 // ---------- Graphe : une case par étage, reliée à ses voisines ----------
 export const nodes = []; // { x, y, z, links }
+const at = new Map(); // numéro de case -> nœuds de la case
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 {
-  const at = new Map(), all = [];
+  const all = [];
   for (let cz = 0; cz < ROWS; cz++) for (let cx = 0; cx < COLS; cx++) {
     if (cellAt(cx, cz) === '#') continue;
     const x = center(cx), z = center(cz);
@@ -47,7 +49,7 @@ export const nodes = []; // { x, y, z, links }
   }
   for (const n of all) {
     const cx = Math.floor(n.x / CELL), cz = Math.floor(n.z / CELL);
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
+    for (const [dx, dz] of SIDES)
       for (const o of at.get((cz + dz) * COLS + cx + dx) ?? []) if (clearLine(n, o)) n.links.push(o);
   }
   // On ne garde que ce qui est accessible depuis le coin de la map.
@@ -55,6 +57,30 @@ export const nodes = []; // { x, y, z, links }
   for (const n of seen) for (const o of n.links) seen.add(o);
   nodes.push(...seen);
   nodes.forEach((n, i) => { n.i = i; });
+}
+
+// Un mur détruit devient un passage : on ajoute sa case au graphe…
+export function openWall(cell) {
+  if (broken.has(cell)) return;
+  broken.add(cell);
+  const cx = cell % COLS, cz = Math.floor(cell / COLS);
+  const n = { x: center(cx), y: 0, z: center(cz), links: [], i: nodes.length };
+  nodes.push(n);
+  at.set(cell, [n]);
+  for (const [dx, dz] of SIDES) for (const o of at.get((cz + dz) * COLS + cx + dx) ?? []) {
+    if (o.i === undefined) continue; // case inaccessible
+    if (clearLine(n, o)) n.links.push(o);
+    if (clearLine(o, n)) o.links.push(n);
+  }
+}
+// … et on l'enlève quand il est reconstruit.
+export function closeWall(cell) {
+  if (!broken.delete(cell)) return;
+  const [n] = at.get(cell), cx = cell % COLS, cz = Math.floor(cell / COLS);
+  at.delete(cell);
+  for (const [dx, dz] of SIDES) for (const o of at.get((cz + dz) * COLS + cx + dx) ?? []) o.links = o.links.filter((l) => l !== n);
+  const end = nodes.pop();
+  if (end !== n) { nodes[n.i] = end; end.i = n.i; }
 }
 
 function nearestNode(p) {

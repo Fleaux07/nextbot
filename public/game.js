@@ -1,22 +1,23 @@
 import * as THREE from 'three';
 import {
   BOXES, BUILDING, BUILDING_H, CELL, COLS, CRATE_H, FLOORS, GRID, HELIPAD, RAMPS, ROWS, SIZE_X, SIZE_Z, WALL_H,
-  center, solid, toCell,
+  broken, center, solid, toCell,
 } from './map.js';
 import { BOT_HP, EYE, ORDER, PLAYER_HP, WEAPONS } from './weapons.js';
-import { HEIGHT, blocked, floorUnder, roofOver, stepThrown, throwBody } from './body.js';
+import { launch, stepThrown, throwBody, unstick, walk } from './body.js';
 import { makeRagdoll } from './ragdoll.js';
 import { HELI, HOME, heliFloor, stepHeli } from './heli.js';
-import { CAR, VENDOR, stepCar } from './car.js';
+import { CAR, VENDOR, nudge, stepCar } from './car.js';
+import { BOOTS } from './shop.js';
 import { createVendor, makeCar } from './models.js';
 import { makeHelicopter } from './helicopter.js';
 import { canvasTexture, mergeBoxes, speckle } from './draw.js';
 import { makeTomato } from './tomato.js';
 import { buildKebab } from './kebab.js';
-import { createEffects, createPickups, createSounds, makeBar, makeStain, makeWeapon } from './arsenal.js';
+import { createEffects, createPickups, createSounds, makeBar, makeRocket, makeStain, makeWeapon } from './arsenal.js';
 
 const $ = (id) => document.getElementById(id);
-const WALK = 6.5, SPRINT = 11.5, GRAVITY = 24, JUMP = 9;
+const WALK = 6.5, SPRINT = 11.5, JUMP = 9;
 
 // ---------- Scène ----------
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
@@ -73,8 +74,35 @@ function addBoxes(char, height, map) {
   cells.forEach(([x, z], i) => mesh.setMatrixAt(i, m.makeTranslation(center(x), height / 2, center(z))));
   mesh.castShadow = mesh.receiveShadow = true;
   scene.add(mesh);
+  return { mesh, index: new Map(cells.map(([x, z], i) => [z * COLS + x, i])) };
 }
-addBoxes('#', WALL_H, wallTex);
+const walls = addBoxes('#', WALL_H, wallTex);
+// Murs détruits puis reconstruits : hauteur affichée de chaque mur en train de remonter.
+const rising = new Map(); // numéro de case -> 0 à 1
+function setWall(cell, k) {
+  const m = new THREE.Matrix4().makeScale(k ? 1 : 0, k, k ? 1 : 0);
+  walls.mesh.setMatrixAt(walls.index.get(cell), m.setPosition(center(cell % COLS), (k * WALL_H) / 2, center(Math.floor(cell / COLS))));
+  walls.mesh.instanceMatrix.needsUpdate = true;
+}
+function syncWalls(list) {
+  const now = new Set(list);
+  for (const cell of [...broken]) if (!now.has(cell)) { broken.delete(cell); rising.set(cell, 0); }
+  for (const cell of now) {
+    if (broken.has(cell)) continue;
+    broken.add(cell);
+    rising.delete(cell);
+    setWall(cell, 0);
+    effects.rubble(center(cell % COLS), center(Math.floor(cell / COLS)), WALL_H);
+  }
+  if (me.alive && !flying && !driving) unstick(me);
+}
+function updateWalls(dt) {
+  for (const [cell, k] of rising) {
+    const next = Math.min(1, k + dt / 0.6);
+    setWall(cell, next);
+    if (next === 1) rising.delete(cell); else rising.set(cell, next);
+  }
+}
 addBoxes('c', CRATE_H, crateTex);
 
 // ---------- Immeuble ----------
@@ -239,11 +267,13 @@ function updateHeli(now, dt, k) {
   heli.bar.group.visible = !flying && heli.hp < HELI.hp;
   heli.shadow.position.set(p.x, heliFloor(p.x, p.z, p.y + 0.1) + 0.05, p.z);
 
-  $('heliHp').hidden = !flying;
+  // Même barre pour les deux véhicules.
+  const [label, hp, max] = driving ? ['Banana car', cars.get(driving.id)?.hp ?? CAR.hp, CAR.hp] : ['Hélico', heli.hp, HELI.hp];
+  $('heliHp').hidden = !(flying || driving);
   $('stamina').hidden = !!(flying || driving);
-  $('heliHp').firstElementChild.style.transform = `scaleX(${heli.hp / HELI.hp})`;
-  $('heliHp').lastElementChild.textContent = `Hélico ${heli.hp}`;
-  $('heliHp').classList.toggle('low', heli.hp <= HELI.hp * 0.3);
+  $('heliHp').firstElementChild.style.transform = `scaleX(${hp / max})`;
+  $('heliHp').lastElementChild.textContent = `${label} ${hp}`;
+  $('heliHp').classList.toggle('low', hp <= max * 0.3);
 }
 
 function flyHeli(dt) {
@@ -281,6 +311,13 @@ const sendFly = () => send({ type: 'fly', x: flying.x, y: flying.y, z: flying.z,
 const cars = new Map(); // id -> { model, driver, body, to, audio }
 let driving = null; // quand on conduit : { id, x, y, z, yaw, v, vy, steer }
 let talking = false; // dialogue ouvert avec le patron
+let purse = { coins: 0, boots: false };
+function showPurse() {
+  $('coins').textContent = purse.coins;
+  $('boots').hidden = !purse.boots;
+  $('bootsOffer').textContent = purse.boots ? 'Bottes boostées, déjà à tes pieds' : `Bottes pour sauter haut, ${BOOTS.price} d20`;
+}
+showPurse();
 
 function syncCars(list) {
   const ids = new Set(list.map((c) => c[0]));
@@ -288,19 +325,26 @@ function syncCars(list) {
     if (c.audio.isPlaying) c.audio.stop();
     scene.remove(c.model.group);
     c.body?.userData.dispose();
+    c.bar.dispose();
     cars.delete(id);
   }
-  for (const [id, x, y, z, yaw, v, steer, driver] of list) {
+  for (const [id, x, y, z, yaw, v, steer, driver, hp] of list) {
     let c = cars.get(id);
     if (!c) {
       const model = makeCar();
       model.group.position.set(x, y, z);
       model.group.rotation.y = yaw;
       scene.add(model.group);
-      c = { model, driver: 0, body: null, audio: sounds.loop('motor', model.group) };
+      const bar = makeBar(1.8);
+      bar.group.position.y = 3.3;
+      model.group.add(bar.group);
+      c = { model, bar, driver: 0, body: null, audio: sounds.loop('motor', model.group) };
       cars.set(id, c);
     }
-    c.to = { x, y, z, yaw, v, steer };
+    c.to = { id, x, y, z, yaw, v, steer };
+    c.hp = hp;
+    c.bar.set(hp / CAR.hp);
+    c.bar.group.visible = hp < CAR.hp && driving?.id !== id;
     if (driver === c.driver) continue;
     // Le conducteur est dessiné dans la voiture, pour que chacun se voie aussi au volant.
     c.driver = driver;
@@ -324,17 +368,26 @@ function updateCars(dt, k) {
   }
 }
 
+const bumps = new Map(); // voiture percutée -> élan à lui transmettre, envoyé avec la position
 function driveCar(dt) {
   const on = (...c) => c.some((key) => keys.has(key)), yaw = driving.yaw;
-  stepCar(driving, {
+  const hits = stepCar(driving, {
     f: on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown'),
     s: on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'),
     brake: on('Space'),
-  }, dt);
+  }, dt, [...cars.values()].map((c) => c.to).filter((c) => c.id !== driving.id));
+  for (const { car, px, pz } of hits) {
+    const b = bumps.get(car.id) ?? { px: 0, pz: 0 };
+    bumps.set(car.id, { px: b.px + px, pz: b.pz + pz });
+  }
   me.yaw += driving.yaw - yaw; // la caméra tourne avec la voiture, la souris sert à regarder autour
   Object.assign(me, { x: driving.x, y: driving.y, z: driving.z });
 }
-const sendDrive = () => send({ type: 'steer', x: driving.x, y: driving.y, z: driving.z, yaw: driving.yaw, v: driving.v, steer: driving.steer });
+function sendDrive() {
+  send({ type: 'steer', x: driving.x, y: driving.y, z: driving.z, yaw: driving.yaw, v: driving.v, steer: driving.steer });
+  for (const [id, b] of bumps) send({ type: 'bump', id, ...b });
+  bumps.clear();
+}
 
 const nearVendor = () => Math.hypot(me.x - VENDOR.x, me.z - VENDOR.z) < VENDOR.reach && Math.abs(me.y - VENDOR.y) < 1.5;
 function nearCar() {
@@ -500,6 +553,20 @@ function playerBody(id) {
   return group;
 }
 
+// Bottes boostées, visibles aux pieds de ceux qui les ont.
+const bootMats = [0xd63a2a, 0xffd21f].map((color) => new THREE.MeshLambertMaterial({ color }));
+const bootGeos = [new THREE.BoxGeometry(0.24, 0.3, 0.44), new THREE.BoxGeometry(0.28, 0.1, 0.52)];
+function makeBoots() {
+  const group = new THREE.Group();
+  for (const side of [-1, 1]) bootGeos.forEach((geo, i) => {
+    const mesh = new THREE.Mesh(geo, bootMats[i]);
+    mesh.position.set(side * 0.2, i ? 0.05 : 0.25, -0.1);
+    group.add(mesh);
+  });
+  group.visible = false;
+  return group;
+}
+
 function addOther(id) {
   const group = new THREE.Group(), body = playerBody(id);
   const c = document.createElement('canvas');
@@ -517,9 +584,11 @@ function addOther(id) {
   const hand = new THREE.Group();
   hand.position.set(0.42, 1.05, -0.35);
   hand.scale.setScalar(1.3);
+  const boots = makeBoots();
+  body.add(boots);
   group.add(body, tag, bar.group, hand);
   scene.add(group);
-  const o = { group, body, tag, bar, hand, held: -1, fresh: true };
+  const o = { group, body, boots, tag, bar, hand, held: -1, fresh: true };
   others.set(id, o);
   return o;
 }
@@ -731,10 +800,22 @@ const handlers = {
     }
   },
   note(m) { addFeed(m.text); },
+  bump(m) { if (driving) nudge(driving, m.px, m.pz); },
+  clang(m) { if (joined) sounds.at('clang', new THREE.Vector3(m.x, m.y, m.z)); },
+  wreck(m) { addFeed(`${m.by} a explosé une banana car`); },
+  purse(m) {
+    if (m.coins > purse.coins) {
+      sounds.here('coin');
+      $('purse').firstElementChild.animate([{ transform: 'scale(1.7) rotate(-180deg)' }, { transform: 'none' }], { duration: 500, easing: 'ease-out' });
+    }
+    purse = m;
+    showPurse();
+  },
   crash(m) { addFeed(`${m.by} a explosé l’hélicoptère, de retour dans ${HELI.respawn / 1000} s`); },
   drive(m) {
     if (m.on) {
-      driving = { id: m.id, x: m.x, y: m.y, z: m.z, yaw: m.yaw, v: 0, vy: 0, steer: 0 };
+      driving = { id: m.id, x: m.x, y: m.y, z: m.z, yaw: m.yaw, v: 0, vy: 0, px: 0, pz: 0, steer: 0 };
+      bumps.clear();
       Object.assign(me, { x: m.x, y: m.y, z: m.z, yaw: m.yaw, pitch: -0.12 });
       equip(null);
     } else {
@@ -745,7 +826,7 @@ const handlers = {
   },
   spawn(m) {
     flying = driving = null;
-    Object.assign(me, { x: m.x, y: m.y, z: m.z, vy: 0, pitch: 0, alive: true, stamina: 1, tired: false });
+    Object.assign(me, { x: m.x, y: m.y, z: m.z, vy: 0, fly: null, pitch: 0, alive: true, stamina: 1, tired: false });
     me.yaw = openYaw(m.x, m.z);
     $('scare').hidden = true;
     stopRevenge();
@@ -765,6 +846,8 @@ const handlers = {
     equip(weapon && weapon !== 'book' && ammo[weapon] > 0 ? weapon : m.got ?? owned()[0] ?? null);
   },
   knock: throwPlayer,
+  walls(m) { syncWalls(m.broken); },
+  blast(m) { if (me.alive && !flying && !driving && !thrown()) launch(me, m, me.speed); },
   shot(m) {
     if (!joined) return;
     const from = new THREE.Vector3(...m.from);
@@ -821,7 +904,7 @@ const handlers = {
     showHealth(0);
     if (m.by) return startRevenge(m);
     $('scareImg').hidden = true;
-    $('scareText').textContent = `Tu as sauté sur ta propre grenade après ${(m.time / 1000).toFixed(1)} s`;
+    $('scareText').textContent = `Tu t’es fait sauter toi-même après ${(m.time / 1000).toFixed(1)} s`;
     $('scare').hidden = false;
   },
   caught(m) {
@@ -861,22 +944,28 @@ const handlers = {
     }
     const flying = new Set(m.g.map((g) => g[0]));
     for (const [id, mesh] of grenades) if (!flying.has(id)) { scene.remove(mesh); grenades.delete(id); }
-    for (const [id, x, y, z, tomato] of m.g) {
+    for (const [id, x, y, z, kind] of m.g) { // 0 : grenade, 1 : tomate, 2 : roquette
       let mesh = grenades.get(id);
       if (!mesh) {
-        mesh = tomato ? makeTomato() : new THREE.Mesh(grenadeGeo, grenadeMat);
+        mesh = kind === 2 ? makeRocket() : kind ? makeTomato() : new THREE.Mesh(grenadeGeo, grenadeMat);
         mesh.position.set(x, y, z);
         grenades.set(id, mesh);
         scene.add(mesh);
       }
-      mesh.userData.to = new THREE.Vector3(x, y, z);
+      const to = new THREE.Vector3(x, y, z);
+      if (kind === 2) {
+        mesh.userData.rocket = true;
+        if (mesh.userData.to && to.distanceTo(mesh.userData.to) > 0.1) mesh.lookAt(mesh.position.clone().add(to).sub(mesh.userData.to));
+      }
+      mesh.userData.to = to;
     }
-    for (const [id, x, y, z, yaw, alive, , , hp, , held] of m.p) {
+    for (const [id, x, y, z, yaw, alive, , , hp, , held, boots] of m.p) {
       if (id === me.id) { showHealth(hp); continue; }
       const o = others.get(id) ?? addOther(id);
       if (alive && !o.alive) { o.fresh = true; removeDoll(id); } // réapparition : pas de glissade
       Object.assign(o, { tx: x, ty: y, tz: z, yaw, alive });
       o.group.visible = !!alive;
+      o.boots.visible = !!boots;
       o.bar.set(hp / PLAYER_HP);
       o.bar.group.visible = hp < PLAYER_HP;
       if (held !== o.held) {
@@ -1055,12 +1144,13 @@ addEventListener('keydown', (e) => {
   if (menuOpen) return;
   if (e.code === 'Escape') return openMenu();
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
-  if (talking && (e.code === 'Digit1' || e.code === 'Digit2')) {
+  if (talking && /^Digit[123]$/.test(e.code)) {
     if (e.code === 'Digit1') send({ type: 'order' });
+    if (e.code === 'Digit2') send({ type: 'buy' });
     talking = false;
     return;
   }
-  const slot = /^Digit([1-5])$/.exec(e.code);
+  const slot = /^Digit([1-6])$/.exec(e.code);
   if (slot && ammo[ORDER[slot[1] - 1]] > 0) equip(ORDER[slot[1] - 1]);
   if (e.code === 'KeyE' && !e.repeat && me.alive) interact();
   keys.add(e.code);
@@ -1088,8 +1178,6 @@ addEventListener('mousemove', (e) => {
 });
 
 // ---------- Physique ----------
-const STEP = 0.5; // STEP : hauteur franchie en marchant (escaliers, héliport)
-const step = () => (me.grounded ? STEP : 0.1);
 // Direction la plus dégagée, pour ne pas apparaître face à un mur.
 function openYaw(x, z) {
   let best = 0, bestLen = -1;
@@ -1114,26 +1202,9 @@ function movePlayer(dt) {
   if (me.stamina === 0) me.tired = true;
   else if (me.stamina > 0.3) me.tired = false;
 
-  const v = (sprint ? SPRINT : WALK) * dt;
-  const sin = Math.sin(me.yaw), cos = Math.cos(me.yaw);
-  const dx = (-sin * f + cos * s) * v, dz = (-cos * f - sin * s) * v;
-  if (!blocked(me.x + dx, me.y, me.z, step())) me.x += dx;
-  if (!blocked(me.x, me.y, me.z + dz, step())) me.z += dz;
-
-  const jump = me.grounded && on('Space');
-  if (jump) me.vy = JUMP;
-  const floor = floorUnder(me.x, me.z, me.y + step());
-  me.vy -= GRAVITY * dt;
-  let y = me.y + me.vy * dt;
-  if (me.vy > 0) { // tête contre un plafond
-    const roof = roofOver(me.x, me.y, me.z);
-    if (y + HEIGHT > roof) { y = roof - HEIGHT; me.vy = 0; }
-  }
-  // En descendant un escalier, on reste collé aux marches.
-  const stick = me.grounded && !jump && me.y - floor < STEP;
-  me.y = y;
-  me.grounded = stick || me.y <= floor;
-  if (me.grounded) { me.y = floor; me.vy = 0; }
+  const v = sprint ? SPRINT : WALK, sin = Math.sin(me.yaw), cos = Math.cos(me.yaw);
+  me.speed = { vx: (-sin * f + cos * s) * v, vz: (-cos * f - sin * s) * v };
+  walk(me, { ...me.speed, jump: on('Space') ? (purse.boots ? BOOTS.jump : JUMP) : 0 }, dt);
 }
 
 // ---------- Boucle ----------
@@ -1143,6 +1214,7 @@ renderer.setAnimationLoop((now) => {
   last = now;
   const k = 1 - Math.exp(-14 * dt);
   updateDolls(dt);
+  updateWalls(dt);
 
   if (joined) {
     if (me.alive) {
@@ -1204,6 +1276,7 @@ renderer.setAnimationLoop((now) => {
   }
   for (const mesh of grenades.values()) {
     mesh.position.lerp(mesh.userData.to, 1 - Math.exp(-25 * dt));
+    if (mesh.userData.rocket) effects.smoke(mesh.position);
     if (mesh.userData.spin) { mesh.rotation.x += 9 * dt; mesh.rotation.y += 4 * dt; }
   }
   kebab.update(now);

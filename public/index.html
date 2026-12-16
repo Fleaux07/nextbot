@@ -26,14 +26,16 @@
   <div id="prompt" hidden></div>
   <div id="talk" hidden>
     <b>Le patron</b>
-    <p>Salut chef ! Je te sors un véhicule ?</p>
+    <p>Salut chef ! Je te sers quoi ?</p>
     <ul>
-      <li><kbd>1</kbd> Oui, la banana car</li>
-      <li><kbd>2</kbd> Non merci</li>
+      <li><kbd>1</kbd> La banana car, gratuite</li>
+      <li><kbd>2</kbd> <span id="bootsOffer"></span></li>
+      <li><kbd>3</kbd> Non merci</li>
     </ul>
   </div>
   <div id="cross"></div>
   <div id="hitmark"></div>
+  <div id="purse"><img src="images/d20.png" alt="d20"><b id="coins">0</b><span id="boots" hidden>Bottes boostées</span></div>
   <div id="ammo" hidden><b id="ammoCount"></b><span id="ammoName"></span></div>
   <div id="bars">
     <div id="health" role="img" aria-label="Vie"><i></i><span id="hp">100</span></div>
@@ -63,8 +65,10 @@
       <div><dt>Armes</dt><dd>marche sur un cercle jaune pour ramasser</dd></div>
       <div><dt>Medkits</dt><dd>cercle vert, soigne si tu es blessé</dd></div>
       <div><dt>Clic gauche</dt><dd>tirer, ou frapper avec le livre</dd></div>
-      <div><dt>1 à 5</dt><dd>changer d’arme (ou molette)</dd></div>
-      <div><dt>E</dt><dd>parler au patron du kebab, monter dans un véhicule ou en descendre</dd></div>
+      <div><dt>d20</dt><dd>la monnaie, 1 par kill</dd></div>
+      <div><dt>RPG</dt><dd>casse les murs pendant 30 s, tire à tes pieds pour t’envoler</dd></div>
+      <div><dt>1 à 6</dt><dd>changer d’arme (ou molette)</dd></div>
+      <div><dt>E</dt><dd>parler au patron du kebab (voiture, bottes à 5 d20), monter dans un véhicule ou en descendre</dd></div>
       <div><dt>Échap</dt><dd>menu</dd></div>
     </dl>
     <label for="volume">Volume</label>

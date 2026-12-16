@@ -90,6 +90,32 @@ export function stepGrenade(g, dt, targets) {
   return false;
 }
 
+// ---------- Roquettes ----------
+export function createRocket(o, d) {
+  return { x: o.x, y: o.y, z: o.z, dx: d.x, dy: d.y, dz: d.z, age: 0 };
+}
+
+// Avance une roquette, tout droit. Renvoie true quand elle explose, juste devant ce qu'elle a touché.
+export function stepRocket(r, dt, targets) {
+  const n = Math.ceil(dt * 38 / 0.2), s = (dt * 38) / n;
+  r.age += dt;
+  for (let i = 0; i < n; i++) {
+    const x = r.x + r.dx * s, y = r.y + r.dy * s, z = r.z + r.dz * s;
+    if (y <= 0.05 || solid(x, y, z)) return true;
+    r.x = x; r.y = y; r.z = z;
+    if (targets.some((c) => Math.hypot(x - c.x, z - c.z) < c.r + 0.15 && y >= c.y && y <= c.y + c.h)) return true;
+  }
+  return r.age > 3;
+}
+
+// Élan donné par une explosion à un joueur, ou null s'il est trop loin. Aux pieds, il part vers le haut.
+export function blastPush(g, p, { radius, push }) {
+  const dx = p.x - g.x, dy = p.y + 0.9 - g.y, dz = p.z - g.z, d = Math.hypot(dx, dy, dz) || 1;
+  const k = 1 - Math.max(0, d - 0.9) / (radius - 0.9);
+  if (k <= 0) return null;
+  return { vx: (dx / d) * push * k, vy: Math.max(0, dy / d) * push * k + 3 * k, vz: (dz / d) * push * k };
+}
+
 // Dégâts d'une explosion sur une cible : moins forts avec la distance, nuls derrière un mur.
 export function blastDamage(g, c, radius, damage) {
   const y = Math.min(Math.max(g.y, c.y + 0.3), c.y + c.h);

@@ -91,3 +91,9 @@ dd { margin: 0; }
 #talk ul { margin: 0; padding: 0; list-style: none; }
 #talk li { padding: 3px 0; font-weight: 600; }
 kbd { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 6px; text-align: center; font: inherit; color: #000; background: var(--y); border-radius: 3px; text-shadow: none; }
+
+/* Monnaie */
+#purse { position: absolute; left: 24px; bottom: 24px; display: flex; align-items: center; gap: 10px; }
+#purse img { width: 44px; height: 44px; }
+#purse b { font: 400 44px/1 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; font-variant-numeric: tabular-nums; }
+#purse span { font-weight: 600; }

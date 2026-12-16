@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { WebSocketServer } from 'ws';
-import { SIZE_X, SIZE_Z, center, heightAt, solid } from './public/map.js';
+import { SIZE_X, SIZE_Z, WALL_H, cellDistance, center, heightAt, solid, wallsNear } from './public/map.js';
 import { BOT_HP, EYE, ORDER, PICKUPS, PLAYER_HP, WEAPONS } from './public/weapons.js';
 import { HELI, HOME, exitSpot, heliFloor, hitboxes, muzzle, seat } from './public/heli.js';
-import { CAR, PARKING, VENDOR, carFloor, carSeat } from './public/car.js';
+import { CAR, PARKING, VENDOR, carBoxes, carSeat, nudge, stepCar } from './public/car.js';
+import { BOOTS } from './public/shop.js';
 import { THROW } from './public/body.js';
-import { farSpawn, moveBot } from './bots.js';
-import { blastDamage, castShot, createGrenade, createTomato, direction, meleeHit, stepGrenade, stepTomato } from './combat.js';
+import { closeWall, farSpawn, moveBot, openWall } from './bots.js';
+import { blastPush, createRocket, stepRocket, blastDamage, castShot, createGrenade, createTomato, direction, meleeHit, stepGrenade, stepTomato } from './combat.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const ADMIN_CODE = process.env.ADMIN_CODE || '';
@@ -122,11 +123,13 @@ const wss = new WebSocketServer({ server, maxPayload: 2048 });
 const players = new Map(); // ws -> joueur
 let bots = [];
 let grenades = [];
+let rockets = [];
+const ruins = new Map(); // mur détruit (numéro de case) -> heure de reconstruction
 let tomatoes = [];
 const heli = { pilot: null, deadUntil: 0, nextShot: 0 };
 const resetHeli = () => Object.assign(heli, HOME, { pitch: 0, roll: 0, vy: 0, hp: HELI.hp, deadUntil: 0, pilot: null, emptySince: 0 });
 resetHeli();
-let cars = []; // { id, owner, driver, x, y, z, yaw, v, steer, emptySince }
+let cars = []; // { id, owner, driver, x, y, z, yaw, v, steer, vy, px, pz, hp, emptySince }
 let history = []; // positions récentes, pour juger un tir sur ce que le tireur voyait
 const pickups = PICKUPS.map(([type, cx, cz]) => ({ type, x: center(cx), y: heightAt(cx, cz), z: center(cz), readyAt: 0 }));
 let nextId = 1;
@@ -177,6 +180,10 @@ function bodies(now, snap = null) {
     const at = snap ? snap.b.get(b) : b;
     if (at && !b.deadUntil) list.push(botBody(b, at));
   }
+  for (const c of cars) {
+    const at = snap ? snap.c.get(c) : c;
+    if (at) list.push(...carBoxes(at).map((b) => ({ ...b, car: c })));
+  }
   if (!heli.deadUntil) list.push(...hitboxes(snap?.h ?? heli));
   return list;
 }
@@ -194,6 +201,7 @@ function killPlayer(p, now, msg, killer = null) {
 function hurt(target, damage, by, now) {
   if (damage <= 0) return;
   if (target.heli) return hurtHeli(damage, by, now);
+  if (target.car) return hurtCar(target.car, damage, by, now);
   const { player, bot } = target;
   let killed = false;
   if (player) {
@@ -215,19 +223,25 @@ function hurt(target, damage, by, now) {
   if (player === by) return;
   if (killed) {
     by.kills++;
+    by.coins++; // un d20 par kill
+    sendPurse(by);
     broadcast({ type: 'kill', by: by.name, who: (player ?? bot).name, bot: !!bot });
   }
   send(by.ws, { type: 'hit', killed });
 }
 
-// Dégâts autour d'une explosion. L'hélico a plusieurs zones : seule la plus touchée compte.
-function explode(at, { radius, damage }, targets, by, now) {
-  let heliDamage = 0;
+const sendPurse = (p) => send(p.ws, { type: 'purse', coins: p.coins, boots: p.boots });
+
+// Dégâts autour d'une explosion. Les véhicules ont plusieurs zones : seule la plus touchée compte.
+function explode(at, { radius, damage, self = Infinity }, targets, by, now) {
+  const vehicles = new Map(); // hélico ou voiture -> [zone, dégâts]
   for (const c of targets) {
     const d = blastDamage(at, c, radius, damage);
-    if (c.heli) heliDamage = Math.max(heliDamage, d); else hurt(c, d, by, now);
+    const key = c.car ?? (c.heli && heli);
+    if (!key) hurt(c, c.player === by ? Math.min(d, self) : d, by, now);
+    else if (d > (vehicles.get(key)?.[1] ?? 0)) vehicles.set(key, [c, d]);
   }
-  if (heliDamage) hurtHeli(heliDamage, by, now);
+  for (const [c, d] of vehicles.values()) hurt(c, d, by, now);
 }
 
 // ---------- Banana car ----------
@@ -244,17 +258,60 @@ function leaveVehicle(p) {
 
 function drive(p, car) {
   car.driver = p;
+  car.vy = car.px = car.pz = 0;
   p.weapon = null;
   Object.assign(p, carSeat(car), { yaw: car.yaw });
   const { id, x, y, z, yaw } = car;
   send(p.ws, { type: 'drive', on: true, id, x, y, z, yaw });
 }
 
+const atVendor = (p) => Math.hypot(p.x - VENDOR.x, p.z - VENDOR.z) < VENDOR.reach + 1 && Math.abs(p.y - VENDOR.y) < 2;
+
+// Bottes boostées, gardées jusqu'au départ du joueur.
+function buyBoots(p) {
+  if (!atVendor(p) || heli.pilot === p || carOf(p)) return;
+  if (p.boots) return send(p.ws, { type: 'note', text: 'Tu as déjà tes bottes boostées' });
+  if (p.coins < BOOTS.price) return send(p.ws, { type: 'note', text: `Il te manque ${BOOTS.price - p.coins} d20 pour les bottes` });
+  p.coins -= BOOTS.price;
+  p.boots = true;
+  sendPurse(p);
+  send(p.ws, { type: 'note', text: 'Bottes boostées aux pieds : saute !' });
+}
+
+function hurtCar(car, damage, by, now) {
+  if (!cars.includes(car)) return;
+  const { driver } = car;
+  car.hp = Math.max(0, car.hp - damage);
+  if (driver) send(driver.ws, { type: 'hurt' });
+  if (by !== driver) send(by.ws, { type: 'hit', killed: !car.hp });
+  if (car.hp) return;
+  cars = cars.filter((c) => c !== car);
+  car.driver = null;
+  const at = { x: car.x, y: car.y + 1, z: car.z };
+  broadcast({ type: 'boom', x: round(at.x), y: round(at.y), z: round(at.z) });
+  broadcast({ type: 'wreck', by: by.name });
+  if (driver?.alive) hurt(playerBody(driver), PLAYER_HP, by, now);
+  explode(at, CAR.blast, bodies(now), by, now);
+}
+
+// Transmet l'élan d'un choc : le conducteur l'applique chez lui, une voiture vide glisse ici.
+function pushCar(car, px, pz, now) {
+  if (car.driver) send(car.driver.ws, { type: 'bump', px, pz }); else nudge(car, px, pz);
+  if (Math.hypot(px, pz) < 3 || now < (car.clangAt ?? 0)) return;
+  car.clangAt = now + 300;
+  broadcast({ type: 'clang', x: round(car.x), y: round(car.y + 0.8), z: round(car.z) });
+}
+function bumpCar(from, m) {
+  const car = cars.find((c) => c.id === m.id && c !== from);
+  if (!car || ![m.px, m.pz].every(Number.isFinite) || Math.hypot(m.px, m.pz) > CAR.speed * 1.5) return;
+  if (Math.hypot(car.x - from.x, car.z - from.z) < 8) pushCar(car, m.px, m.pz, Date.now());
+}
+
 // Le patron du kebab sort une voiture : le joueur se retrouve dehors, au volant.
 function orderCar(p) {
   const now = Date.now();
   if (heli.pilot === p || carOf(p)) return;
-  if (Math.hypot(p.x - VENDOR.x, p.z - VENDOR.z) > VENDOR.reach + 1 || Math.abs(p.y - VENDOR.y) > 2) return;
+  if (!atVendor(p)) return;
   const wait = (p.nextCar ?? 0) - now;
   if (wait > 0) return send(p.ws, { type: 'note', text: `Le patron te demande d’attendre ${Math.ceil(wait / 1000)} s` });
   const spot = PARKING.find((s) => cars.every((c) => Math.hypot(c.x - s.x, c.z - s.z) > 5.5 || (c.owner === p && !c.driver)));
@@ -263,7 +320,7 @@ function orderCar(p) {
   cars = others; // une seule voiture par joueur : l'ancienne est rangée
   for (const c of cars) if (c.owner === p) c.owner = null;
   p.nextCar = now + CAR.delay;
-  const car = { id: nextId++, owner: p, driver: null, ...spot, v: 0, steer: 0, emptySince: now };
+  const car = { id: nextId++, owner: p, driver: null, ...spot, v: 0, steer: 0, vy: 0, px: 0, pz: 0, hp: CAR.hp, emptySince: now };
   cars.push(car);
   drive(p, car);
 }
@@ -295,9 +352,13 @@ function moveCar(car, m) {
   Object.assign(car.driver, carSeat(car), { yaw: m.yaw });
 }
 
-function updateCars(now) {
+function updateCars(dt, now) {
   cars = cars.filter((c) => c.driver || now - c.emptySince < CAR.idle);
-  for (const c of cars) if (!c.driver) c.y = carFloor(c.x, c.z, c.y + 0.1);
+  // Sans conducteur, elle glisse quand on la pousse et retombe.
+  for (const c of cars) {
+    if (c.driver) continue;
+    for (const h of stepCar(c, { f: 0, s: 0, brake: true }, dt, cars.filter((o) => o !== c))) pushCar(h.car, h.px, h.pz, now);
+  }
 }
 
 // ---------- Hélicoptère ----------
@@ -405,7 +466,7 @@ function shoot(p, m) {
   const ends = [];
   let smack = false; // coup de livre qui touche
   if (w.melee) {
-    const c = meleeHit(from, m.yaw, bodies(now, snapAt(m.t, now)).filter((c) => c.player !== p && !c.heli && !c.player?.down), w.reach);
+    const c = meleeHit(from, m.yaw, bodies(now, snapAt(m.t, now)).filter((c) => c.player !== p && !c.heli && !c.car && !c.player?.down), w.reach);
     if (c) {
       smack = true;
       if (c.player) knock(c.player, p, m.yaw, now);
@@ -413,6 +474,8 @@ function shoot(p, m) {
     }
   } else if (m.weapon === 'launcher') {
     grenades.push({ ...createGrenade(from, direction(m.yaw, m.pitch)), id: nextId++, by: p });
+  } else if (m.weapon === 'rpg') {
+    rockets.push({ ...createRocket(from, direction(m.yaw, m.pitch)), id: nextId++, by: p });
   } else {
     const targets = bodies(now, snapAt(m.t, now)).filter((c) => c.player !== p);
     const damage = new Map();
@@ -444,6 +507,39 @@ function updateGrenades(dt, now) {
     explode(g, WEAPONS.launcher, targets, g.by, now);
     return false;
   });
+}
+
+function updateRockets(dt, now) {
+  const { rpg } = WEAPONS;
+  rockets = rockets.filter((g) => {
+    const targets = bodies(now);
+    if (!stepRocket(g, dt, targets.filter((c) => c.player !== g.by))) return true;
+    broadcast({ type: 'boom', x: round(g.x), y: round(g.y), z: round(g.z) });
+    // Qui est propulsé : calculé avant que les murs tombent, comme les dégâts.
+    const pushed = [...players.values()].filter((p) => p.alive && !p.down && heli.pilot !== p && !carOf(p) && blastDamage(g, playerBody(p), rpg.radius, 100) > 0);
+    explode(g, rpg, targets, g.by, now);
+    for (const p of pushed) {
+      const v = p.alive && blastPush(g, p, rpg);
+      if (v) send(p.ws, { type: 'blast', ...v });
+    }
+    const walls = g.y < WALL_H + 1 ? wallsNear(g.x, g.z, rpg.hole) : [];
+    for (const cell of walls) { openWall(cell); ruins.set(cell, now + rpg.rebuild); }
+    if (walls.length) broadcast(wallsMsg());
+    return false;
+  });
+}
+
+const wallsMsg = () => ({ type: 'walls', broken: [...ruins.keys()] });
+
+// Reconstruit les murs, sauf si quelqu'un ou un véhicule s'y trouve : on attend alors qu'il parte.
+function rebuildWalls(now) {
+  const due = [...ruins].filter(([, at]) => now >= at).map(([cell]) => cell);
+  if (!due.length) return;
+  const around = [[heli, 3.5], ...cars.map((c) => [c, 3.5]), ...bots.filter((b) => !b.deadUntil).map((b) => [b, 1.6]),
+    ...[...players.values()].filter((p) => p.alive).map((p) => [p, 1.6])];
+  const free = due.filter((cell) => around.every(([o, r]) => cellDistance(cell, o.x, o.z) > r));
+  for (const cell of free) { closeWall(cell); ruins.delete(cell); }
+  if (free.length) broadcast(wallsMsg());
 }
 
 // Un mort lance une tomate sur son tueur, depuis la caméra qui le suit.
@@ -489,6 +585,7 @@ wss.on('connection', (ws) => {
   ws.on('error', () => {});
   send(ws, { type: 'hello', version: VERSION });
   send(ws, botsMsg());
+  send(ws, wallsMsg());
   send(ws, namesMsg());
 
   ws.on('message', (raw) => {
@@ -497,19 +594,23 @@ wss.on('connection', (ws) => {
     const p = players.get(ws);
     if (m?.type === 'join' && !p) {
       if (players.size >= MAX_PLAYERS) return send(ws, { type: 'full' });
-      const np = { id: nextId++, name: String(m.name ?? '').trim().slice(0, 16) || 'Joueur', yaw: 0, best: 0, kills: 0, ws };
+      const np = { id: nextId++, name: String(m.name ?? '').trim().slice(0, 16) || 'Joueur', yaw: 0, best: 0, kills: 0, coins: 0, boots: false, ws };
       players.set(ws, np);
       send(ws, { type: 'welcome', id: np.id });
+      sendPurse(np);
       spawn(ws, np);
       broadcast(namesMsg());
     } else if (m?.type === 'board' && p?.alive) {
       board(p);
     } else if (m?.type === 'order' && p?.alive) {
       orderCar(p);
+    } else if (m?.type === 'buy' && p?.alive) {
+      buyBoots(p);
     } else if (m?.type === 'car' && p?.alive) {
       enterCar(p, m.id);
     } else if (p && carOf(p)) { // au volant
       if (m?.type === 'steer') moveCar(carOf(p), m);
+      else if (m?.type === 'bump') bumpCar(carOf(p), m);
     } else if (p && heli.pilot === p) { // aux commandes : ni marche, ni arme à la main
       if (m?.type === 'fly') fly(m);
       else if (m?.type === 'gun') shootGun(p, m);
@@ -545,7 +646,16 @@ setInterval(() => {
   const now = Date.now();
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (!players.size) { grenades = []; tomatoes = []; history = []; cars = []; resetHeli(); return; }
+  if (!players.size) {
+    if (ruins.size) {
+      for (const cell of ruins.keys()) closeWall(cell);
+      ruins.clear();
+      broadcast(wallsMsg());
+    }
+    rockets = []; grenades = []; tomatoes = []; history = []; cars = []; resetHeli();
+    return;
+  }
+  rebuildWalls(now);
 
   for (const b of bots) {
     if (b.deadUntil && now > b.deadUntil) {
@@ -556,9 +666,10 @@ setInterval(() => {
   const living = bots.filter((b) => !b.deadUntil);
   for (const b of living) moveBot(b, prey, living, dt);
   updateGrenades(dt, now);
+  updateRockets(dt, now);
   updateTomatoes(dt);
   updateHeli(dt, now);
-  updateCars(now);
+  updateCars(dt, now);
 
   for (const [ws, p] of players) {
     if (p.alive) {
@@ -576,6 +687,7 @@ setInterval(() => {
   history.push({
     t: now,
     p: new Map([...players.values()].filter((p) => p.alive).map((p) => [p, { x: p.x, y: p.y, z: p.z }])),
+    c: new Map(cars.map((c) => [c, { x: c.x, y: c.y, z: c.z, yaw: c.yaw }])),
     h: { x: heli.x, y: heli.y, z: heli.z, yaw: heli.yaw },
     b: new Map(bots.filter((b) => !b.deadUntil).map((b) => [b, { x: b.x, y: b.y, z: b.z }])),
   });
@@ -585,11 +697,12 @@ setInterval(() => {
     type: 'state',
     t: now,
     p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? (p.down ? 2 : 1) : 0, p.alive ? now - p.since : 0, p.best,
-      p.hp, p.kills, ORDER.indexOf(p.weapon)]),
+      p.hp, p.kills, ORDER.indexOf(p.weapon), p.boots ? 1 : 0]),
     b: bots.map((b) => [b.id, r(b.x), r(b.y), r(b.z), b.deadUntil ? 0 : b.hp]),
-    g: [...grenades, ...tomatoes].map((g) => [g.id, r(g.x), r(g.y), r(g.z), tomatoes.includes(g) ? 1 : 0]),
+    g: [...grenades, ...tomatoes].map((g) => [g.id, r(g.x), r(g.y), r(g.z), tomatoes.includes(g) ? 1 : 0])
+      .concat(rockets.map((g) => [g.id, r(g.x), r(g.y), r(g.z), 2])),
     h: [r(heli.x), r(heli.y), r(heli.z), r(heli.yaw), r(heli.pitch), r(heli.roll), heli.deadUntil ? 0 : heli.hp, heli.pilot?.id ?? 0],
-    c: cars.map((c) => [c.id, r(c.x), r(c.y), r(c.z), r(c.yaw), r(c.v), r(c.steer), c.driver?.id ?? 0]),
+    c: cars.map((c) => [c.id, r(c.x), r(c.y), r(c.z), r(c.yaw), r(c.v), r(c.steer), c.driver?.id ?? 0, c.hp]),
     k: pickups.map((k) => (now >= k.readyAt ? 1 : 0)),
   });
 }, TICK);

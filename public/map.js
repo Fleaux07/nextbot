@@ -79,7 +79,27 @@ export const SIZE_Z = ROWS * CELL;
 
 export const toCell = (v) => Math.floor(v / CELL);
 export const center = (c) => (c + 0.5) * CELL;
-export const cellAt = (cx, cz) => GRID[cz]?.[cx] ?? '#';
+// Murs détruits par le RPG, en attendant leur reconstruction : numéros de case (ligne × COLS + colonne).
+export const broken = new Set();
+export const cellAt = (cx, cz) => {
+  const c = GRID[cz]?.[cx] ?? '#';
+  return c === '#' && broken.has(cz * COLS + cx) ? '.' : c;
+};
+// Vrai sur le contour de la map (et au-delà), qui est indestructible et infranchissable.
+export const outside = (x, z) => x < CELL || z < CELL || x >= SIZE_X - CELL || z >= SIZE_Z - CELL;
+// Murs destructibles encore debout à moins de r mètres d'un point.
+export function wallsNear(x, z, r) {
+  const list = [];
+  for (let cz = Math.max(1, toCell(z - r)); cz <= Math.min(ROWS - 2, toCell(z + r)); cz++)
+    for (let cx = Math.max(1, toCell(x - r)); cx <= Math.min(COLS - 2, toCell(x + r)); cx++)
+      if (cellAt(cx, cz) === '#' && cellDistance(cz * COLS + cx, x, z) <= r) list.push(cz * COLS + cx);
+  return list;
+}
+// Distance entre un point et une case.
+export function cellDistance(cell, x, z) {
+  const x0 = (cell % COLS) * CELL, z0 = Math.floor(cell / COLS) * CELL;
+  return Math.hypot(Math.max(x0 - x, 0, x - x0 - CELL), Math.max(z0 - z, 0, z - z0 - CELL));
+}
 export const isWall = (cx, cz) => '#B'.includes(cellAt(cx, cz));
 
 const HEIGHTS = { '#': WALL_H, c: CRATE_H };
@@ -198,7 +218,7 @@ export const solid = (x, y, z) => spans(x, z).some(([lo, hi, glass]) => !glass &
 export const obstructed = (x, z, from, to) => spans(x, z).some(([lo, hi]) => hi > from && lo < to);
 
 // Vrai au-dessus d'un endroit où les bots ne peuvent pas aller (murs, abri et climatiseurs du toit, toit du kebab) :
-// un joueur ne doit pas pouvoir s'y poser.
+// un joueur qui s'y pose glisse jusqu'au bord (voir body.js).
 export function perch(x, y, z) {
   const cx = toCell(x), cz = toCell(z);
   if (cellAt(cx, cz) === '#') return true;
