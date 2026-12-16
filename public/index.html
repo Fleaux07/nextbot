@@ -34,7 +34,12 @@
       <li><kbd>3</kbd> Non merci</li>
     </ul>
   </div>
+  <div id="scope" hidden></div>
   <div id="cross"></div>
+  <div id="chat">
+    <ol id="chatLog" aria-live="polite"></ol>
+    <form id="chatForm" hidden><input id="chatInput" maxlength="120" aria-label="Message" placeholder="Entrée pour envoyer, Échap pour fermer" autocomplete="off"></form>
+  </div>
   <div id="hitmark"></div>
   <div id="purse"><img src="images/d20.png" alt="Gemmes"><b id="coins">0</b><span id="boots" hidden>Bottes boostées</span></div>
   <div id="ammo" hidden><b id="ammoCount"></b><span id="ammoName"></span></div>
@@ -67,8 +72,10 @@
       <div><dt>Medkits</dt><dd>cercle vert, soigne si tu es blessé</dd></div>
       <div><dt>Clic gauche</dt><dd>tirer, ou frapper avec le livre</dd></div>
       <div><dt>Gemmes</dt><dd>la monnaie, 1 par kill</dd></div>
+      <div><dt>Clic droit</dt><dd>viser avec le sniper</dd></div>
+      <div><dt>Entrée</dt><dd>ouvrir le tchat</dd></div>
       <div><dt>RPG</dt><dd>casse les murs pendant 30 s, tire à tes pieds pour t’envoler</dd></div>
-      <div><dt>1 à 6</dt><dd>changer d’arme (ou molette)</dd></div>
+      <div><dt>1 à 7</dt><dd>changer d’arme (ou molette)</dd></div>
       <div><dt>E</dt><dd>parler au patron du kebab (bottes à 5 gemmes, voiture à 7), monter dans un véhicule ou en descendre</dd></div>
       <div><dt>Échap</dt><dd>menu</dd></div>
     </dl>

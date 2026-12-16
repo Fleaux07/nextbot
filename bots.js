@@ -150,7 +150,8 @@ export function moveBot(bot, players, others, dt) {
       if (clearLine(bot, path[i])) { aim = path[i]; break; }
     }
     // Cible collée à un mur dans la même case : on fonce dessus.
-    if (path?.length === 1) aim = target;
+    // Mais s'il est perché (sur un mur, un toit), on l'attend en bas sans entrer dans le mur.
+    if (path?.length === 1 && Math.abs(target.y - bot.y) < 2) aim = target;
     bot.aim = aim;
     bot.wait = THINK;
   }

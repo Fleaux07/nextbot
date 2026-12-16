@@ -1,5 +1,5 @@
 // Corps d'un joueur : collisions avec la map et projection en l'air (partagé avec les tests).
-import { floorAt, obstructed, outside, perch, spans } from './map.js';
+import { floorAt, obstructed, outside, spans } from './map.js';
 
 export const RADIUS = 0.4, HEIGHT = 1.75;
 const corners = (x, z) => [[x - RADIUS, z - RADIUS], [x + RADIUS, z - RADIUS], [x - RADIUS, z + RADIUS], [x + RADIUS, z + RADIUS]];
@@ -13,29 +13,12 @@ export const blocked = (x, y, z, step) => corners(x, z).some(([a, b]) => outside
 
 // ---------- Marche, saut et vol ----------
 const GRAVITY = 24, STEP = 0.5; // STEP : hauteur franchie en marchant (escaliers, héliport)
-const AIR = 13, SLIDE = 7; // contrôle pendant un vol au RPG (m/s²), vitesse de glissade
-
-// Les bots ne vont pas sur les murs ni sur certains toits : un joueur qui s'y pose glisse vers le bord le plus proche.
-export function slideOff(b) {
-  const perched = (x, z) => corners(x, z).some(([a, c]) => perch(a, b.y, c));
-  if (!perched(b.x, b.z)) return null;
-  let best = null, bestD = Infinity;
-  for (let i = 0; i < 16; i++) {
-    const x = Math.cos(i * Math.PI / 8), z = Math.sin(i * Math.PI / 8);
-    for (let d = 0.25; d < Math.min(bestD, 24); d += 0.25) {
-      if (blocked(b.x + x * d, b.y, b.z + z * d, STEP)) break;
-      if (!perched(b.x + x * d, b.z + z * d)) { best = { x, z }; bestD = d; break; }
-    }
-  }
-  return best ?? { x: 1, z: 0 };
-}
+const AIR = 13; // contrôle pendant un vol au RPG (m/s²)
 
 // Avance un joueur. vx, vz : vitesse voulue ; jump : vitesse de saut, 0 sinon.
 // b.fly = { vx, vz } : propulsé par une explosion, il garde son élan et ne se dirige que légèrement.
 export function walk(b, { vx, vz, jump }, dt) {
   const step = b.grounded ? STEP : 0.1;
-  const slide = b.grounded ? slideOff(b) : null;
-  if (slide) { vx = slide.x * SLIDE; vz = slide.z * SLIDE; jump = 0; }
   if (b.fly) {
     const max = Math.max(8, Math.hypot(b.fly.vx, b.fly.vz)), len = Math.hypot(vx, vz) || 1;
     vx = b.fly.vx + (vx / len) * AIR * dt; vz = b.fly.vz + (vz / len) * AIR * dt;

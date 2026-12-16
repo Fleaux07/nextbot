@@ -9,8 +9,10 @@ export const WEAPONS = {
   book: { name: 'Livre de CEJM', damage: 25, cooldown: 650, melee: true, reach: 2.4, max: 1 },
   // push : élan donné par l'explosion (m/s), self : dégâts maximum sur le tireur, rebuild : ms avant le retour des murs
   rpg: { name: 'RPG', damage: 160, cooldown: 1100, pellets: 1, spread: 0, max: 4, radius: 6.5, push: 21, self: 12, hole: 1.5, rebuild: 30000 },
+  // aimSpread : dispersion quand on vise dans la lunette, zoom : champ de vision en degrés
+  sniper: { name: 'Sniper', damage: 90, cooldown: 1500, pellets: 1, spread: 0.05, aimSpread: 0, zoom: 16, range: 260, max: 8 },
 };
-export const ORDER = Object.keys(WEAPONS); // touches 1 à 6
+export const ORDER = Object.keys(WEAPONS); // touches 1 à 7
 
 export const PLAYER_HP = 100;
 export const BOT_HP = 150;
@@ -28,6 +30,7 @@ export const SPOTS = [
   ['pistol', 1, 1], ['pistol', 54, 1], ['pistol', 1, 54], ['pistol', 54, 54],
   ['rifle', 28, 1], ['rifle', 27, 54], ['shotgun', 1, 28], ['launcher', 54, 27],
   ['rpg', 33, 14], ['rpg', 22, 35], ['rpg', 7, 27], ['rpg', 47, 20],
+  ['sniper', 40, 1], ['sniper', 14, 54], ['sniper', 54, 41], ['sniper', 1, 14],
 ];
 
 // Où apparaissent les medkits : [colonne, ligne]. Ils rendent toute la vie.

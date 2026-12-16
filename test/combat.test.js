@@ -44,6 +44,12 @@ test('une balle est arrêtée par un mur', () => {
   assert.equal(castShot(oeil(1, 2), EST, [cible(7, 2)]).hit, null);
 });
 
+test('le sniper touche plus loin que les autres armes', () => {
+  const loin = cible(27, 1);
+  assert.equal(castShot(oeil(1, 1), EST, [loin]).hit, null);
+  assert.equal(castShot(oeil(1, 1), EST, [loin], WEAPONS.sniper.range).hit, loin);
+});
+
 test('une balle passe au-dessus d’une cible si on vise trop haut', () => {
   assert.equal(castShot(oeil(1, 1), direction(-Math.PI / 2, 0.3), [cible(5, 1)]).hit, null);
 });

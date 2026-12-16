@@ -46,8 +46,8 @@ export function rayCylinder(o, d, c) {
 }
 
 // Première cible touchée par une balle (null si elle finit dans le décor).
-export function castShot(o, d, targets) {
-  let dist = rayMap(o, d), hit = null;
+export function castShot(o, d, targets, range = RANGE) {
+  let dist = rayMap(o, d, range), hit = null;
   for (const c of targets) {
     const t = rayCylinder(o, d, c);
     if (t < dist) { dist = t; hit = c; }

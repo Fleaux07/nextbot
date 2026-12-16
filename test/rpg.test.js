@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { closeWall, moveBot, nodes, openWall } from '../bots.js';
 import { blastPush, createRocket, direction, stepRocket } from '../combat.js';
-import { blocked, launch, slideOff, walk } from '../public/body.js';
-import { COLS, KEBAB, SIZE_X, SIZE_Z, WALL_H, broken, cellAt, center, floorAt, isWall, outside, perch, solid, wallsNear } from '../public/map.js';
+import { launch, walk } from '../public/body.js';
+import { COLS, KEBAB, SIZE_X, SIZE_Z, WALL_H, broken, cellAt, center, floorAt, isWall, outside, solid, toCell, wallsNear } from '../public/map.js';
 import { WEAPONS } from '../public/weapons.js';
 
 const FIXE = { vx: 0, vz: 0, jump: 0 };
@@ -58,13 +58,25 @@ test('tirer à ses pieds propulse plus haut que les murs, avec un léger contrô
   assert.ok(vol(6).loin > 4 && vol(6).loin < 16);
 });
 
-test('un joueur posé sur un mur ou un toit interdit glisse jusqu’au sol', () => {
+test('un joueur posé sur un mur ou un toit y reste, et peut y marcher et sauter', () => {
   const lieux = tous.filter(([x, z]) => !outside(center(x), center(z))).map(([x, z]) => ({ x: center(x), y: WALL_H, z: center(z) }));
-  for (let x = 1; x < 24; x += 3) for (let z = 1; z < 16; z += 3) lieux.push({ x: KEBAB.x + x, y: floorAt(KEBAB.x + x, KEBAB.z + z, 9), z: KEBAB.z + z });
+  lieux.push({ x: KEBAB.x + 12, y: floorAt(KEBAB.x + 12, KEBAB.z + 8, 9), z: KEBAB.z + 8 });
   for (const lieu of lieux) {
     const b = joueur(lieu);
-    for (let i = 0; i < 400 && (!b.grounded || slideOff(b)); i++) walk(b, FIXE, 0.016);
-    assert.ok(b.grounded && b.y < 2 && !perch(b.x, b.y, b.z), `${JSON.stringify(lieu)} -> ${b.x},${b.y},${b.z}`);
-    assert.equal(blocked(b.x, b.y, b.z, 0.1), false);
+    for (let i = 0; i < 60; i++) walk(b, FIXE, 0.016);
+    assert.deepEqual([b.x, b.y, b.z, b.grounded], [lieu.x, lieu.y, lieu.z, true]);
+    walk(b, { vx: 5, vz: 0, jump: 9 }, 0.016);
+    assert.ok(b.y > lieu.y && b.x > lieu.x);
+  }
+});
+
+test('un bot attend en bas un joueur perché, sans entrer dans le mur', () => {
+  for (const [cx, cz] of tous.filter(([x, z]) => !outside(center(x), center(z))).filter((_, i) => i % 40 === 0)) {
+    const bot = { x: center(1), y: 0, z: center(1), speed: 10, goal: null }, proie = { x: center(cx) + 1.5, y: WALL_H, z: center(cz) + 1.5 };
+    for (let i = 0; i < 900; i++) {
+      moveBot(bot, [proie], [bot], 0.05);
+      assert.equal(isWall(toCell(bot.x), toCell(bot.z)), false);
+    }
+    assert.ok(Math.hypot(bot.x - proie.x, bot.z - proie.z) < 10);
   }
 });

@@ -5,9 +5,8 @@ export const CAR = {
   hp: 200, blast: { radius: 6, damage: 90 }, // comme l'hélico, elle explose à 0
   r: 1.35, h: 1.8, step: 0.4, // collisions
   speed: 22, reverse: 8, accel: 13, brake: 30, reach: 3.5,
-  idle: 120000, // ms : une voiture abandonnée disparaît
   flat: 3000, crush: 3, // un piéton écrasé reste aplati 3 s ; crush : vitesse minimale pour écraser
-  max: 12,
+  max: 12, // au-delà, la plus ancienne voiture vide laisse sa place
 };
 
 // Le patron, derrière son comptoir, et les places devant la terrasse.

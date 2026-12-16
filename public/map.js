@@ -218,7 +218,7 @@ export const solid = (x, y, z) => spans(x, z).some(([lo, hi, glass]) => !glass &
 export const obstructed = (x, z, from, to) => spans(x, z).some(([lo, hi]) => hi > from && lo < to);
 
 // Vrai au-dessus d'un endroit où les bots ne peuvent pas aller (murs, abri et climatiseurs du toit, toit du kebab) :
-// un joueur qui s'y pose glisse jusqu'au bord (voir body.js).
+// les voitures n'y passent pas et on n'y descend pas d'un véhicule. Un joueur peut y sauter et y rester.
 export function perch(x, y, z) {
   const cx = toCell(x), cz = toCell(z);
   if (cellAt(cx, cz) === '#') return true;

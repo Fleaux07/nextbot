@@ -33,6 +33,11 @@ const PARTS = {
     tube('green', .065, .4, 0, .02, -.33), tube('dark', .072, .04, 0, .02, -.53), tube('dark', .11, .18, 0, 0, -.05),
     box('green', .06, .09, .3, 0, 0, .17), box('dark', .045, .15, .06, 0, -.12, .12, .25),
   ],
+  sniper: [
+    tube('steel', .016, .75, 0, .02, -.5), tube('dark', .026, .1, 0, .02, -.9), box('dark', .055, .08, .36, 0, 0, -.02),
+    box('wood', .05, .1, .34, 0, -.04, .3, .12), box('wood', .06, .05, .3, 0, -.03, -.26), box('dark', .04, .12, .06, 0, -.1, .1, .25),
+    tube('dark', .032, .26, 0, .1, -.04), tube('dark', .042, .05, 0, .1, -.18), tube('steel', .04, .04, 0, .1, .1), box('dark', .02, .06, .03, 0, .06, -.04),
+  ],
   rpg: [
     tube('steel', .035, .95, 0, 0, -.05), tube('wood', .055, .3, 0, 0, .05), cone('dark', .07, .16, 0, 0, .5, Math.PI / 2),
     tube('green', .075, .16, 0, 0, -.56), cone('green', .075, .2, 0, 0, -.74), box('dark', .04, .16, .06, 0, -.11, .0, .2),
@@ -249,7 +254,7 @@ export function createSounds(listener, scene) {
   };
   const buffers = {
     pistol: noise(.25, 22, .6, 160, .6), rifle: noise(.18, 30, .7, 130, .5), shotgun: noise(.5, 10, .4, 90, .8),
-    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), rpg: noise(.7, 6, .3, 70, .8), squash: noise(.3, 12, .08, 60, 1), clang: noise(.45, 9, .35, 75, .9), coin: beep(880, 1320), smack: noise(.28, 15, .55, 130, 1),
+    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), sniper: noise(.9, 6, .5, 75, .95), rpg: noise(.7, 6, .3, 70, .8), squash: noise(.3, 12, .08, 60, 1), clang: noise(.45, 9, .35, 75, .9), coin: beep(880, 1320), smack: noise(.28, 15, .55, 130, 1),
   };
   // Sons enregistrés (assets/sound) ; les sons synthétisés servent de secours.
   const gains = { pistol: 0.6, rifle: 0.55, shotgun: 0.7, boom: 0.6 };

@@ -627,6 +627,63 @@ function updateDolls(dt) {
   }
 }
 
+// ---------- Lunette du sniper (clic droit) ----------
+const FOV = camera.fov;
+let aiming = false; // clic droit enfoncé
+const scoped = () => aiming && me.alive && !!WEAPONS[weapon]?.zoom && !menuOpen && !flying && !driving && !thrown() && !flattened();
+// Plus on zoome, plus la souris est lente.
+const look = () => 0.0022 * (camera.fov / FOV);
+function updateScope() {
+  const on = scoped(), fov = on ? WEAPONS[weapon].zoom : FOV;
+  $('scope').hidden = !on;
+  $('cross').hidden = on;
+  if (camera.fov === fov) return;
+  camera.fov = fov;
+  camera.far = on ? 330 : 200; // on voit plus loin dans la lunette
+  scene.fog.near = on ? 80 : 30;
+  scene.fog.far = on ? 320 : 135;
+  camera.updateProjectionMatrix();
+}
+
+// ---------- Tchat ----------
+let chatting = false;
+function openChat() {
+  chatting = true;
+  firing = aiming = false;
+  keys.clear();
+  $('chat').classList.add('open');
+  $('chatForm').hidden = false;
+  $('chatInput').focus();
+}
+function closeChat() {
+  if (!chatting) return;
+  chatting = false;
+  $('chatInput').value = '';
+  $('chatForm').hidden = true;
+  $('chat').classList.remove('open');
+}
+$('chatForm').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('chatInput').value.trim();
+  if (text) send({ type: 'chat', text });
+  closeChat();
+};
+$('chatInput').onblur = closeChat;
+$('chatInput').onkeydown = (e) => {
+  e.stopPropagation(); // les lettres tapées ne font pas bouger le joueur
+  if (e.code === 'Escape') { chatClosedAt = performance.now(); closeChat(); }
+};
+let chatClosedAt = -1e9; // Échap libère aussi la souris : il ne faut pas ouvrir le menu pour autant
+function addChat({ id, name, text }) {
+  const li = document.createElement('li'), who = document.createElement('b');
+  who.textContent = name;
+  who.style.color = `#${playerColor(id).offsetHSL(0, 0, 0.15).getHexString()}`;
+  li.append(who, text);
+  $('chatLog').append(li);
+  while ($('chatLog').children.length > 8) $('chatLog').firstChild.remove();
+  setTimeout(() => li.classList.add('old'), 12000);
+}
+
 // ---------- Joueurs écrasés par une voiture ----------
 let flatUntil = 0, myFlat = null; // myFlat : mon propre corps, visible seulement quand je suis aplati
 const flattened = () => me.alive && performance.now() < flatUntil;
@@ -737,7 +794,7 @@ function fire(now) {
   nextShot = now + WEAPONS[weapon].cooldown;
   sendMove();
   // serverTime - 70 : instant affiché à l'écran, en comptant le lissage des mouvements.
-  send({ type: 'shoot', weapon, yaw: me.yaw, pitch: me.pitch, t: serverTime - 70 });
+  send({ type: 'shoot', weapon, yaw: me.yaw, pitch: me.pitch, t: serverTime - 70, aim: scoped() });
   if (weapon === 'rifle') sounds.burst(me.id, null);
   else if (WEAPONS[weapon].melee) { // le livre ne s'use pas
     sounds.here('throw');
@@ -856,6 +913,7 @@ const handlers = {
     equip(weapon && weapon !== 'book' && ammo[weapon] > 0 ? weapon : m.got ?? owned()[0] ?? null);
   },
   knock: throwPlayer,
+  chat(m) { if (joined) addChat(m); },
   flat(m) {
     const o = others.get(m.id), mine = m.id === me.id;
     if (mine) { flatUntil = performance.now() + m.ms; me.fly = null; firing = false; }
@@ -1040,6 +1098,8 @@ setVolume();
 
 const lockPointer = () => Promise.resolve($('view').requestPointerLock?.()).catch(() => {});
 function openMenu() {
+  closeChat();
+  aiming = false;
   menuOpen = true;
   firing = false;
   keys.clear();
@@ -1063,7 +1123,10 @@ $('playForm').onsubmit = (e) => {
   document.activeElement?.blur();
   lockPointer();
 };
-document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && !menuOpen) openMenu(); });
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement || menuOpen || chatting || performance.now() - chatClosedAt < 500) return;
+  openMenu();
+});
 
 function showBotList(list, custom) {
   $('botList').replaceChildren(...list.map((def) => {
@@ -1159,6 +1222,7 @@ $('botForm').onsubmit = async (e) => {
 addEventListener('keydown', (e) => {
   if (menuOpen) return;
   if (e.code === 'Escape') return openMenu();
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); return openChat(); }
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   if (talking && /^Digit[123]$/.test(e.code)) {
     if (e.code === 'Digit1') send({ type: 'order' });
@@ -1166,18 +1230,19 @@ addEventListener('keydown', (e) => {
     talking = false;
     return;
   }
-  const slot = /^Digit([1-6])$/.exec(e.code);
+  const slot = /^Digit([1-7])$/.exec(e.code);
   if (slot && ammo[ORDER[slot[1] - 1]] > 0) equip(ORDER[slot[1] - 1]);
   if (e.code === 'KeyE' && !e.repeat && me.alive) interact();
   keys.add(e.code);
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
-addEventListener('blur', () => { keys.clear(); firing = false; });
+addEventListener('blur', () => { keys.clear(); firing = aiming = false; });
 $('view').addEventListener('mousedown', (e) => {
+  if (e.button === 2 && !menuOpen) aiming = true;
   if (e.button !== 0 || menuOpen) return;
   firing = true;
 });
-addEventListener('mouseup', (e) => { if (e.button === 0) firing = false; });
+addEventListener('mouseup', (e) => { if (e.button === 0) firing = false; if (e.button === 2) aiming = false; });
 $('view').addEventListener('contextmenu', (e) => e.preventDefault());
 $('view').addEventListener('wheel', (e) => { if (!menuOpen && e.deltaY) cycle(Math.sign(e.deltaY)); }, { passive: true });
 $('view').addEventListener('click', () => { if (!menuOpen && !document.pointerLockElement) lockPointer(); });
@@ -1189,8 +1254,8 @@ addEventListener('mousemove', (e) => {
     revenge.lookY = Math.max(-0.8, Math.min(0.8, revenge.lookY - e.movementY * 0.0022));
     return;
   }
-  me.yaw -= e.movementX * 0.0022;
-  me.pitch = Math.max(-1.5, Math.min(1.5, me.pitch - e.movementY * 0.0022));
+  me.yaw -= e.movementX * look();
+  me.pitch = Math.max(-1.5, Math.min(1.5, me.pitch - e.movementY * look()));
 });
 
 // ---------- Physique ----------
@@ -1219,7 +1284,7 @@ function movePlayer(dt) {
   if (me.stamina === 0) me.tired = true;
   else if (me.stamina > 0.3) me.tired = false;
 
-  const v = (sprint ? SPRINT : WALK) * (purse.boots ? BOOTS.speed : 1), sin = Math.sin(me.yaw), cos = Math.cos(me.yaw);
+  const v = (sprint ? SPRINT : WALK) * (scoped() ? 0.5 : 1) * (purse.boots ? BOOTS.speed : 1), sin = Math.sin(me.yaw), cos = Math.cos(me.yaw);
   me.speed = { vx: (-sin * f + cos * s) * v, vz: (-cos * f - sin * s) * v };
   walk(me, { ...me.speed, jump: on('Space') && !flattened() ? (purse.boots ? BOOTS.jump : JUMP) : 0 }, dt);
 }
@@ -1233,6 +1298,7 @@ renderer.setAnimationLoop((now) => {
   updateDolls(dt);
   updateWalls(dt);
   updateFlat(dt);
+  updateScope();
 
   if (joined) {
     if (me.alive) {
@@ -1256,7 +1322,7 @@ renderer.setAnimationLoop((now) => {
     if (weapon) {
       const sway = me.grounded && keys.size ? Math.sin(now / 90) * 0.008 : 0;
       const view = viewModels[weapon];
-      view.visible = !thrown() && !flattened();
+      view.visible = !thrown() && !flattened() && !scoped();
       if (WEAPONS[weapon].melee) { // grand coup de la droite vers la gauche
         swing = Math.min(1, swing + dt / 0.4);
         const hit = Math.sin(Math.PI * Math.sqrt(swing));

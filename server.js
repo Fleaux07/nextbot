@@ -31,6 +31,7 @@ const CATCH_HEIGHT = 3; // écart de hauteur maximal : pas d'attrapage à traver
 const RESPAWN_MS = 3000;
 const SAFE_MS = 3000;
 const BOT_RESPAWN_MS = 15000;
+const CHAT_MAX = 120; // longueur d'un message, comme dans index.html
 const REVENGE_MS = 5000; // tué par un joueur : temps passé à lui lancer des tomates
 const TOMATO_MS = 500;
 const PICKUP_MS = 15000; // délai avant qu'une arme ou un medkit ramassé réapparaisse
@@ -315,8 +316,17 @@ function orderCar(p) {
   if (heli.pilot === p || carOf(p)) return;
   if (!atVendor(p)) return;
   if (p.coins < CAR_PRICE) return send(p.ws, { type: 'note', text: `Il te manque ${gems(CAR_PRICE - p.coins)} pour la banana car` });
-  const spot = PARKING.find((s) => cars.every((c) => Math.hypot(c.x - s.x, c.z - s.z) > 5.5 || (c.owner === p && !c.driver)));
-  const others = cars.filter((c) => c.owner !== p || c.driver);
+  // Les voitures restent là où on les laisse. On n'en range que pour faire de la place :
+  // celle du joueur, puis les vides les plus anciennes si le parking ou la map est plein.
+  let others = cars.filter((c) => c.owner !== p || c.driver), spot;
+  const empty = others.filter((c) => !c.driver).sort((a, b) => a.emptySince - b.emptySince);
+  const findSpot = () => PARKING.find((s) => others.every((c) => Math.hypot(c.x - s.x, c.z - s.z) > 5.5));
+  while ((!(spot = findSpot()) || others.length >= CAR.max) && empty.length) {
+    const blocking = empty.findIndex((c) => spot || PARKING.some((s) => Math.hypot(c.x - s.x, c.z - s.z) <= 5.5));
+    if (blocking < 0) break;
+    const [old] = empty.splice(blocking, 1);
+    others = others.filter((c) => c !== old);
+  }
   if (!spot || others.length >= CAR.max) return send(p.ws, { type: 'note', text: 'Plus de place devant le kebab, reviens plus tard' });
   cars = others; // une seule voiture par joueur : l'ancienne est rangée
   for (const c of cars) if (c.owner === p) c.owner = null;
@@ -371,7 +381,6 @@ function crush(now) {
 }
 
 function updateCars(dt, now) {
-  cars = cars.filter((c) => c.driver || now - c.emptySince < CAR.idle);
   // Sans conducteur, elle glisse quand on la pousse et retombe.
   for (const c of cars) {
     if (c.driver) continue;
@@ -498,7 +507,7 @@ function shoot(p, m) {
     const targets = bodies(now, snapAt(m.t, now)).filter((c) => c.player !== p);
     const damage = new Map();
     for (let i = 0; i < w.pellets; i++) {
-      const { hit, end } = castShot(from, direction(m.yaw, m.pitch, w.spread), targets);
+      const { hit, end } = castShot(from, direction(m.yaw, m.pitch, m.aim === true ? w.aimSpread ?? w.spread : w.spread), targets, w.range);
       ends.push([round(end.x), round(end.y), round(end.z)]);
       if (hit) damage.set(hit, (damage.get(hit) ?? 0) + w.damage);
     }
@@ -595,6 +604,14 @@ function updatePickups(p, now) {
   }
 }
 
+// Tchat : texte court, pas plus d'un message toutes les 700 ms. Rien n'est conservé.
+function say(p, raw) {
+  const now = Date.now(), text = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX) : '';
+  if (!text || now < (p.nextChat ?? 0)) return;
+  p.nextChat = now + 700;
+  broadcast({ type: 'chat', id: p.id, name: p.name, text });
+}
+
 const round = (v) => Math.round(v * 100) / 100;
 
 wss.on('connection', (ws) => {
@@ -618,6 +635,8 @@ wss.on('connection', (ws) => {
       sendPurse(np);
       spawn(ws, np);
       broadcast(namesMsg());
+    } else if (m?.type === 'chat' && p) {
+      say(p, m.text);
     } else if (p && isFlat(p, Date.now())) { // aplati : il ne peut rien faire
       if (m?.type === 'move' && Number.isFinite(m.y)) p.y = Math.min(p.y, Math.max(0, m.y));
     } else if (m?.type === 'board' && p?.alive) {

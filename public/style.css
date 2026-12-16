@@ -99,3 +99,19 @@ kbd { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 6px;
 #purse span { font-weight: 600; }
 
 #flat { position: absolute; left: 0; right: 0; top: 24%; text-align: center; font: 400 64px/1 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; color: var(--y); -webkit-text-stroke: 6px #000; paint-order: stroke fill; }
+
+/* Lunette du sniper */
+#scope { position: absolute; inset: 0; background:
+  linear-gradient(#000, #000) center / 2px 76vmin no-repeat,
+  linear-gradient(#000, #000) center / 76vmin 2px no-repeat,
+  radial-gradient(circle at center, transparent 38vmin, #000 38.4vmin); }
+
+/* Tchat */
+#chat { position: absolute; left: 24px; bottom: 84px; width: min(320px, calc(50vw - 160px)); }
+#chatLog { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+#chatLog li { margin-top: 4px; padding: 3px 8px; width: fit-content; max-width: 100%; background: rgb(12 14 18 / .6); border-radius: 4px; }
+#chatLog li.old { display: none; }
+#chat.open #chatLog li.old { display: block; }
+#chatLog b { margin-right: 6px; }
+#chatInput { width: 100%; margin-top: 8px; pointer-events: auto; }
+@media (max-width: 760px) { #chat { width: min(320px, calc(100vw - 48px)); bottom: 150px; } }
