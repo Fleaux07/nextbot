@@ -7,16 +7,20 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { WebSocketServer } from 'ws';
-import { SIZE_X, SIZE_Z, WALL_H, cellDistance, center, heightAt, solid, wallsNear } from './public/map.js';
+import { BREAKABLE, SIZE_X, SIZE_Z, WALL_H, cellDistance, center, evict, floorAt, razed, heightAt, solid, wallsNear } from './public/map.js';
 import { BOT_HP, EYE, ORDER, PICKUPS, PLAYER_HP, WEAPONS } from './public/weapons.js';
 import { HELI, HOME, exitSpot, heliFloor, hitboxes, muzzle, seat } from './public/heli.js';
 import { CAR, PARKING, VENDOR, carBoxes, carSeat, nudge, runsOver, stepCar } from './public/car.js';
-import { BOOTS, CAR_PRICE } from './public/shop.js';
+import { BOOTS, CAR_PRICE, NUKE_PRICE } from './public/shop.js';
+import { HUNT, NUKE, PLANE } from './public/events.js';
 import { THROW } from './public/body.js';
-import { closeWall, farSpawn, moveBot, openWall } from './bots.js';
+import { closeWall, dropSpot, farSpawn, moveBot, nearSpawn, openWall, raiseBuildings, razeMap } from './bots.js';
 import { blastPush, createRocket, stepRocket, blastDamage, castShot, createGrenade, createTomato, direction, meleeHit, stepGrenade, stepTomato } from './combat.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+// Réglages privés : fichier .env en local (jamais envoyé sur GitHub), variables d'environnement sur Render.
+try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* pas de fichier .env */ }
+const CONSOLE_PASSWORD = (process.env.CONSOLE_PASSWORD || '').trim(); // vide : console admin désactivée
 const ADMIN_CODE = process.env.ADMIN_CODE || '';
 const PORT = process.env.PORT || 3000;
 // Imports temporaires : effacés en fin de partie et à chaque démarrage.
@@ -123,6 +127,13 @@ const server = createServer(app);
 const wss = new WebSocketServer({ server, maxPayload: 2048 });
 const players = new Map(); // ws -> joueur
 let bots = [];
+let hunters = []; // amongus : des bots qui ne poursuivent que leur cible (target)
+let nuke = null; // { by, at } : compte à rebours en cours
+let scene = null; // cinématique de la nuke : { by, impact, end }, la partie est en pause
+let raiseAt = 0; // heure à laquelle les bâtiments rasés se relèvent
+let drops = []; // snipers largués : { id, x, y, z }
+let plane = null; // { x, z, at } : prochain largage, une fois l'avion parti
+let nextPlane = 0;
 let grenades = [];
 let rockets = [];
 const ruins = new Map(); // mur détruit (numéro de case) -> heure de reconstruction
@@ -132,7 +143,7 @@ const resetHeli = () => Object.assign(heli, HOME, { pitch: 0, roll: 0, vy: 0, hp
 resetHeli();
 let cars = []; // { id, owner, driver, x, y, z, yaw, v, steer, vy, px, pz, hp, emptySince }
 let history = []; // positions récentes, pour juger un tir sur ce que le tireur voyait
-const pickups = PICKUPS.map(([type, cx, cz]) => ({ type, x: center(cx), y: heightAt(cx, cz), z: center(cz), readyAt: 0 }));
+const pickups = PICKUPS.map(([type, cx, cz]) => ({ type, cx, cz, x: center(cx), z: center(cz), readyAt: 0 }));
 let nextId = 1;
 
 const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
@@ -157,7 +168,8 @@ function syncBots() {
 function spawn(ws, p) {
   const now = Date.now();
   leaveVehicle(p);
-  Object.assign(p, farSpawn(bots.filter((b) => !b.deadUntil)), {
+  Object.assign(p, farSpawn([...bots, ...hunters].filter((b) => !b.deadUntil)), {
+    hunted: false,
     alive: true, killer: null, since: now, safeUntil: now + SAFE_MS, hp: PLAYER_HP, weapon: null, nextShot: 0,
     ammo: Object.fromEntries(ORDER.map((w) => [w, WEAPONS[w].melee ? 1 : 0])), downAt: 0, down: false, flatUntil: 0,
   });
@@ -166,7 +178,7 @@ function spawn(ws, p) {
 
 // ---------- Combat ----------
 const playerBody = (p, at = p) => ({ x: at.x, y: at.y, z: at.z, r: 0.5, h: isFlat(p, Date.now()) ? 0.4 : 1.8, player: p });
-const botBody = (b, at = b) => ({ x: at.x, y: at.y, z: at.z, r: 1.3, h: 4, bot: b });
+const botBody = (b, at = b) => ({ x: at.x, y: at.y, z: at.z, r: b.target ? 1 : 1.3, h: b.target ? 3 : 4, bot: b });
 const canCatch = (p, now) => p.alive && now > p.safeUntil;
 const canHurt = (p, now) => canCatch(p, now) && heli.pilot !== p; // le pilote est protégé par son hélico
 
@@ -177,7 +189,7 @@ function bodies(now, snap = null) {
     const at = snap ? snap.p.get(p) : p;
     if (at && canHurt(p, now)) list.push(playerBody(p, at));
   }
-  for (const b of bots) {
+  for (const b of [...bots, ...hunters]) {
     const at = snap ? snap.b.get(b) : b;
     if (at && !b.deadUntil) list.push(botBody(b, at));
   }
@@ -364,6 +376,112 @@ function moveCar(car, m) {
   Object.assign(car.driver, carSeat(car), { yaw: m.yaw });
 }
 
+// ---------- Amongus ----------
+// Un joueur en vie depuis 100 secondes en reçoit un, dans une explosion (sans dégâts).
+function landHunter(b) {
+  Object.assign(b, nearSpawn(b.target), { hp: BOT_HP, deadUntil: 0, goal: null, wait: 0 });
+  broadcast({ type: 'boom', x: round(b.x), y: round(b.y + 1), z: round(b.z) });
+  send(b.target.ws, { type: 'hunted' });
+}
+function updateHunters(dt, now) {
+  // Il disparaît avec sa cible, et revient comme un nextbot s'il est tué.
+  hunters = hunters.filter((b) => b.target.alive && players.has(b.target.ws));
+  for (const p of players.values()) {
+    if (!p.alive || p.hunted || now - p.since < HUNT.after) continue;
+    p.hunted = true;
+    const b = { id: nextId++, name: 'Amongus', speed: HUNT.speed, target: p };
+    hunters.push(b);
+    landHunter(b);
+  }
+  for (const b of hunters) {
+    if (b.deadUntil) { if (now > b.deadUntil) landHunter(b); continue; }
+    moveBot(b, canCatch(b.target, now) ? [b.target] : [], hunters.filter((o) => !o.deadUntil), dt);
+  }
+}
+
+// ---------- Nuke ----------
+function buyNuke(p) {
+  if (!atVendor(p) || heli.pilot === p || carOf(p)) return;
+  if (nuke) return send(p.ws, { type: 'note', text: 'Une nuke est déjà en route' });
+  if (razed) return send(p.ws, { type: 'note', text: 'Il n’y a plus rien à raser, attends la reconstruction' });
+  if (p.coins < NUKE_PRICE) return send(p.ws, { type: 'note', text: `Il te manque ${gems(NUKE_PRICE - p.coins)} pour la nuke` });
+  p.coins -= NUKE_PRICE;
+  sendPurse(p);
+  nuke = { by: p, at: Date.now() + NUKE.delay };
+  broadcast({ type: 'nuke', by: p.name, id: p.id, ms: NUKE.delay });
+}
+// Fin du compte à rebours : la partie se met en pause et tout le monde regarde la bombe tomber.
+function updateNuke(now, dt) {
+  if (nuke && now >= nuke.at) {
+    scene = { by: nuke.by, impact: now + NUKE.impact, end: now + NUKE.scene };
+    nuke = null;
+    grenades = []; rockets = []; tomatoes = [];
+    broadcast({ type: 'nuked', by: scene.by.name });
+  }
+  if (!scene) return;
+  for (const p of players.values()) if (p.alive) { p.since += dt * 1000; p.safeUntil = scene.end + SAFE_MS; }
+  if (!razed && now >= scene.impact) strike(scene, now);
+  if (now >= scene.end) scene = null;
+}
+// Tue tout le monde sauf l'acheteur, nextbots compris, et rase la map.
+// Ces kills comptent au score mais ne rapportent pas de gemmes.
+function strike({ by, end }, now) {
+  for (const p of players.values()) {
+    if (p === by || !p.alive) continue;
+    p.hp = 0;
+    by.kills++;
+    killPlayer(p, now, { type: 'killed', by: by.name, nuke: true });
+    p.respawnAt = end + 1500;
+  }
+  for (const b of [...bots, ...hunters]) {
+    if (b.deadUntil) continue;
+    b.hp = 0;
+    b.deadUntil = now + BOT_RESPAWN_MS;
+    by.kills++;
+  }
+  cars = cars.filter((c) => c.driver);
+  if (!heli.pilot) Object.assign(heli, { hp: 0, deadUntil: now }); // de retour avec son héliport
+  drops = [];
+  razeMap();
+  raiseAt = now + NUKE.rebuild;
+  // Les murs repoussent par vagues, du centre vers les bords, juste après les bâtiments.
+  ruins.clear();
+  for (const cell of BREAKABLE) ruins.set(cell, raiseAt + 1500 + Math.floor(cellDistance(cell, SIZE_X / 2, SIZE_Z / 2) / 10) * NUKE.wave);
+  broadcast(wallsMsg());
+}
+function raise(now) {
+  if (!razed || now < raiseAt) return;
+  raiseBuildings();
+  if (heli.deadUntil) heli.deadUntil = Math.max(heli.deadUntil, now + 6000); // il attend que son toit soit remonté
+  for (const o of [...players.values(), ...bots, ...hunters, ...cars, ...drops, heli]) if (o !== heli || !heli.deadUntil) evict(o);
+  broadcast(wallsMsg());
+}
+
+// ---------- Avion et largage du sniper ----------
+function updatePlane(dt, now) {
+  nextPlane ||= now + PLANE.every;
+  if (now >= nextPlane) {
+    nextPlane = now + PLANE.every;
+    const spot = dropSpot(), a = Math.random() * Math.PI * 2;
+    plane = { ...spot, at: now + (PLANE.reach / PLANE.speed) * 1000 };
+    broadcast({ type: 'plane', ...spot, dx: round(Math.cos(a)), dz: round(Math.sin(a)) });
+  }
+  if (plane && now >= plane.at) {
+    drops.push({ id: nextId++, x: plane.x, y: PLANE.y - 2, z: plane.z });
+    drops = drops.slice(-PLANE.max); // les plus anciens laissent leur place
+    plane = null;
+  }
+  for (const d of drops) d.y = Math.max(floorAt(d.x, d.z, d.y), d.y - PLANE.fall * dt);
+}
+function takeDrop(p) {
+  const { max } = WEAPONS.sniper;
+  const d = p.ammo.sniper < max && drops.find((o) => Math.hypot(p.x - o.x, p.z - o.z) < 1.6 && Math.abs(p.y - o.y) < 1.5);
+  if (!d) return;
+  drops = drops.filter((o) => o !== d);
+  p.ammo.sniper = max;
+  send(p.ws, { type: 'ammo', ammo: p.ammo, got: 'sniper' });
+}
+
 const isFlat = (p, now) => p.alive && now < p.flatUntil;
 
 // Les joueurs à pied écrasés par une voiture sont aplatis, sans pouvoir rien faire.
@@ -455,7 +573,7 @@ function shootGun(p, m) {
 }
 
 function updateHeli(dt, now) {
-  if (heli.deadUntil) { if (now > heli.deadUntil) resetHeli(); return; }
+  if (heli.deadUntil) { if (now > heli.deadUntil && !razed) resetHeli(); return; }
   if (heli.pilot) return;
   // Sans pilote, il retombe.
   const floor = heliFloor(heli.x, heli.z, heli.y + 0.1);
@@ -463,7 +581,7 @@ function updateHeli(dt, now) {
   heli.y = Math.max(floor, heli.y + heli.vy * dt);
   if (heli.y === floor) { heli.vy = 0; heli.pitch = heli.roll = 0; }
   const away = Math.hypot(heli.x - HOME.x, heli.z - HOME.z) > 4 || Math.abs(heli.y - HOME.y) > 1;
-  if (away && now - heli.emptySince > HELI.idle) {
+  if (away && !razed && now - heli.emptySince > HELI.idle) {
     const { hp } = heli;
     resetHeli();
     heli.hp = hp;
@@ -556,13 +674,13 @@ function updateRockets(dt, now) {
   });
 }
 
-const wallsMsg = () => ({ type: 'walls', broken: [...ruins.keys()] });
+const wallsMsg = () => ({ type: 'walls', broken: [...ruins.keys()], razed });
 
 // Reconstruit les murs, sauf si quelqu'un ou un véhicule s'y trouve : on attend alors qu'il parte.
 function rebuildWalls(now) {
   const due = [...ruins].filter(([, at]) => now >= at).map(([cell]) => cell);
   if (!due.length) return;
-  const around = [[heli, 3.5], ...cars.map((c) => [c, 3.5]), ...bots.filter((b) => !b.deadUntil).map((b) => [b, 1.6]),
+  const around = [[heli, 3.5], ...cars.map((c) => [c, 3.5]), ...[...bots, ...hunters].filter((b) => !b.deadUntil).map((b) => [b, 1.6]),
     ...[...players.values()].filter((p) => p.alive).map((p) => [p, 2.2])];
   const free = due.filter((cell) => around.every(([o, r]) => cellDistance(cell, o.x, o.z) > r));
   for (const cell of free) { closeWall(cell); ruins.delete(cell); }
@@ -592,7 +710,7 @@ function updatePickups(p, now) {
     const medkit = k.type === 'medkit';
     const full = medkit ? p.hp >= PLAYER_HP : p.ammo[k.type] >= WEAPONS[k.type].max;
     if (now < k.readyAt || full) continue;
-    if (Math.hypot(p.x - k.x, p.z - k.z) > 1.4 || Math.abs(p.y - k.y) > 1) continue;
+    if (Math.hypot(p.x - k.x, p.z - k.z) > 1.4 || Math.abs(p.y - heightAt(k.cx, k.cz)) > 1) continue; // sur une caisse, si elle est debout
     k.readyAt = now + PICKUP_MS;
     if (medkit) {
       p.hp = PLAYER_HP;
@@ -610,6 +728,35 @@ function say(p, raw) {
   if (!text || now < (p.nextChat ?? 0)) return;
   p.nextChat = now + 700;
   broadcast({ type: 'chat', id: p.id, name: p.name, text });
+}
+
+// ---------- Console admin (touche ²) ----------
+let nextLogin = 0; // un essai de mot de passe toutes les 500 ms au plus, tous joueurs confondus
+function consoleLogin(ws, given) {
+  const answer = (ok, text) => send(ws, { type: 'console', ok, text });
+  if (!CONSOLE_PASSWORD) return answer(false, 'Console désactivée : CONSOLE_PASSWORD n’est pas défini sur le serveur');
+  const now = Date.now();
+  if (now < nextLogin) return answer(false, 'Trop d’essais, attends une seconde');
+  nextLogin = now + 500;
+  const digest = (s) => createHash('sha256').update(s).digest();
+  ws.admin = typeof given === 'string' && timingSafeEqual(digest(given), digest(CONSOLE_PASSWORD));
+  answer(ws.admin, ws.admin ? 'Connecté. Tape help pour voir les commandes.' : 'Mot de passe incorrect');
+}
+const COMMANDS = {
+  help: () => 'addmoney [nombre] : te donne des gemmes (50 par défaut)',
+  addmoney(p, arg = '50') {
+    const n = Number(arg);
+    if (!Number.isInteger(n) || n < 1 || n > 9999) return 'Utilisation : addmoney 50 (entre 1 et 9999)';
+    p.coins += n;
+    sendPurse(p);
+    return `+${gems(n)}, tu en as ${p.coins}`;
+  },
+};
+function runCommand(ws, p, line) {
+  if (!ws.admin) return send(ws, { type: 'console', ok: false, text: 'Entre d’abord le mot de passe' });
+  const [name, ...args] = String(line ?? '').trim().split(/\s+/);
+  const command = Object.hasOwn(COMMANDS, name.toLowerCase()) ? COMMANDS[name.toLowerCase()] : null;
+  send(ws, { type: 'console', ok: true, text: command ? command(p, ...args) : 'Commande inconnue, tape help' });
 }
 
 const round = (v) => Math.round(v * 100) / 100;
@@ -635,8 +782,13 @@ wss.on('connection', (ws) => {
       sendPurse(np);
       spawn(ws, np);
       broadcast(namesMsg());
+    } else if (m?.type === 'login' && p) {
+      consoleLogin(ws, m.password);
+    } else if (m?.type === 'command' && p) {
+      runCommand(ws, p, m.line);
     } else if (m?.type === 'chat' && p) {
       say(p, m.text);
+    } else if (p && scene) { // cinématique : personne ne bouge
     } else if (p && isFlat(p, Date.now())) { // aplati : il ne peut rien faire
       if (m?.type === 'move' && Number.isFinite(m.y)) p.y = Math.min(p.y, Math.max(0, m.y));
     } else if (m?.type === 'board' && p?.alive) {
@@ -645,6 +797,8 @@ wss.on('connection', (ws) => {
       orderCar(p);
     } else if (m?.type === 'buy' && p?.alive) {
       buyBoots(p);
+    } else if (m?.type === 'nuke' && p?.alive) {
+      buyNuke(p);
     } else if (m?.type === 'car' && p?.alive) {
       enterCar(p, m.id);
     } else if (p && carOf(p)) { // au volant
@@ -680,22 +834,10 @@ wss.on('connection', (ws) => {
   });
 });
 
-let last = Date.now();
-setInterval(() => {
-  const now = Date.now();
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  if (!players.size) {
-    if (ruins.size) {
-      for (const cell of ruins.keys()) closeWall(cell);
-      ruins.clear();
-      broadcast(wallsMsg());
-    }
-    rockets = []; grenades = []; tomatoes = []; history = []; cars = []; resetHeli();
-    return;
-  }
+// Un pas de jeu (suspendu pendant la cinématique de la nuke).
+function simulate(now, dt) {
+  raise(now);
   rebuildWalls(now);
-
   for (const b of bots) {
     if (b.deadUntil && now > b.deadUntil) {
       Object.assign(b, farSpawn([...players.values()]), { hp: BOT_HP, deadUntil: 0, goal: null, wait: 0 });
@@ -704,6 +846,8 @@ setInterval(() => {
   const prey = [...players.values()].filter((p) => canCatch(p, now));
   const living = bots.filter((b) => !b.deadUntil);
   for (const b of living) moveBot(b, prey, living, dt);
+  updateHunters(dt, now);
+  updatePlane(dt, now);
   updateGrenades(dt, now);
   updateRockets(dt, now);
   updateTomatoes(dt);
@@ -715,13 +859,33 @@ setInterval(() => {
     if (p.alive) {
       p.best = Math.max(p.best, now - p.since);
       const flying = heli.pilot === p;
-      if (!flying && !carOf(p)) updatePickups(p, now);
-      const hit = prey.includes(p) && bots.find((b) => !b.deadUntil && Math.hypot(b.x - p.x, b.z - p.z) < (flying ? 2.6 : CATCH_DIST) && Math.abs(b.y - p.y) < CATCH_HEIGHT);
-      if (hit) killPlayer(p, now, { type: 'caught', bot: hit.id });
+      if (!flying && !carOf(p)) { updatePickups(p, now); takeDrop(p); }
+      const hit = prey.includes(p) && [...bots, ...hunters].find((b) => !b.deadUntil && (!b.target || b.target === p) && Math.hypot(b.x - p.x, b.z - p.z) < (flying ? 2.6 : CATCH_DIST) && Math.abs(b.y - p.y) < CATCH_HEIGHT);
+      if (hit) killPlayer(p, now, { type: 'caught', bot: hit.id, hunter: !!hit.target });
     } else if (now >= p.respawnAt) {
       spawn(ws, p);
     }
   }
+}
+
+let last = Date.now();
+setInterval(() => {
+  const now = Date.now();
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (!players.size) {
+    if (ruins.size) {
+      if (razed) raiseBuildings();
+      for (const cell of ruins.keys()) closeWall(cell);
+      ruins.clear();
+      broadcast(wallsMsg());
+    }
+    rockets = []; grenades = []; tomatoes = []; history = []; cars = []; resetHeli();
+    hunters = []; drops = []; nuke = scene = plane = null; nextPlane = 0;
+    return;
+  }
+  updateNuke(now, dt);
+  if (!scene) simulate(now, dt);
 
   history = history.filter((h) => now - h.t < REWIND_MS + TICK);
   history.push({
@@ -729,7 +893,7 @@ setInterval(() => {
     p: new Map([...players.values()].filter((p) => p.alive).map((p) => [p, { x: p.x, y: p.y, z: p.z }])),
     c: new Map(cars.map((c) => [c, { x: c.x, y: c.y, z: c.z, yaw: c.yaw }])),
     h: { x: heli.x, y: heli.y, z: heli.z, yaw: heli.yaw },
-    b: new Map(bots.filter((b) => !b.deadUntil).map((b) => [b, { x: b.x, y: b.y, z: b.z }])),
+    b: new Map([...bots, ...hunters].filter((b) => !b.deadUntil).map((b) => [b, { x: b.x, y: b.y, z: b.z }])),
   });
 
   const r = round;
@@ -739,6 +903,8 @@ setInterval(() => {
     p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? (isFlat(p, now) ? 3 : p.down ? 2 : 1) : 0, p.alive ? now - p.since : 0, p.best,
       p.hp, p.kills, ORDER.indexOf(p.weapon), p.boots ? 1 : 0]),
     b: bots.map((b) => [b.id, r(b.x), r(b.y), r(b.z), b.deadUntil ? 0 : b.hp]),
+    a: hunters.map((b) => [b.id, r(b.x), r(b.y), r(b.z), b.deadUntil ? 0 : b.hp, b.target.id]),
+    d: drops.map((d) => [d.id, r(d.x), r(d.y), r(d.z)]),
     g: [...grenades, ...tomatoes].map((g) => [g.id, r(g.x), r(g.y), r(g.z), tomatoes.includes(g) ? 1 : 0])
       .concat(rockets.map((g) => [g.id, r(g.x), r(g.y), r(g.z), 2])),
     h: [r(heli.x), r(heli.y), r(heli.z), r(heli.yaw), r(heli.pitch), r(heli.roll), heli.deadUntil ? 0 : heli.hp, heli.pilot?.id ?? 0],

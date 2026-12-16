@@ -21,6 +21,12 @@ Tout le monde peut importer des nextbots. Pour le réserver à certains, ajoute 
 Les images et les sons ne sont pas conservés : ils sont effacés 30 secondes après le départ du dernier
 visiteur (un onglet ouvert sur le menu compte), et à chaque démarrage du serveur.
 
+## Console admin
+
+En jeu, la touche ² ouvre une console protégée par mot de passe. Commande : `addmoney 50`.
+Le mot de passe est la variable `CONSOLE_PASSWORD` : dans un fichier `.env` en local, dans **Environment** sur Render.
+Sans cette variable, la console est désactivée.
+
 ## Modifier la map
 
 Elle est dessinée en texte dans `public/map.js` : `#` mur, `c` caisse, `.` sol,

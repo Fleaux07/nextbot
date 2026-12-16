@@ -115,3 +115,16 @@ kbd { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 6px;
 #chatLog b { margin-right: 6px; }
 #chatInput { width: 100%; margin-top: 8px; pointer-events: auto; }
 @media (max-width: 760px) { #chat { width: min(320px, calc(100vw - 48px)); bottom: 150px; } }
+
+/* Nuke, amongus, largage */
+#alert { position: absolute; left: 16px; right: 16px; top: 78px; text-align: center; font: 400 36px/1.15 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; color: var(--red); -webkit-text-stroke: 5px #000; paint-order: stroke fill; }
+#flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: #fff; }
+
+/* Console admin */
+#console { position: absolute; top: 0; left: 0; right: 0; padding: 14px 24px 18px; background: rgb(12 14 18 / .92); border-bottom: 2px solid var(--y); pointer-events: auto; text-shadow: none; }
+#consoleLog { margin: 8px 0; padding: 0; min-height: 96px; list-style: none; font-family: Consolas, monospace; font-size: 14px; overflow-wrap: anywhere; }
+#consoleLog .bad { color: var(--red); }
+#consoleInput { font-family: Consolas, monospace; }
+
+/* Cinématique de la nuke : plus rien à l'écran, sauf le flash */
+.cine #hud, .cine #scare, .cine #danger, .cine #pain, .cine #stains { visibility: hidden; }

@@ -8,6 +8,7 @@ import { kebabBoxes } from './kebab-plan.js';
 export const CELL = 4;
 export const WALL_H = 6;
 export const CRATE_H = 1.4;
+export const HEAP_H = 1.2; // tas de débris de l'immeuble
 export const FLOORS = [0, 5.5, 9.9, 14.3, 18.7, 23.1]; // hauteur de chaque étage, le dernier est le toit
 export const BUILDING_H = FLOORS.at(-1);
 const SLAB = 0.3; // épaisseur des planchers
@@ -79,11 +80,17 @@ export const SIZE_Z = ROWS * CELL;
 
 export const toCell = (v) => Math.floor(v / CELL);
 export const center = (c) => (c + 0.5) * CELL;
-// Murs détruits par le RPG, en attendant leur reconstruction : numéros de case (ligne × COLS + colonne).
+// Murs (et caisses) détruits, en attendant leur reconstruction : numéros de case (ligne × COLS + colonne).
 export const broken = new Set();
+// Vrai après une nuke : l'immeuble et le kebab ne sont plus que des gravats ('d' = tas de débris).
+export let razed = false;
+export const setRazed = (on) => { razed = on; };
+const heap = (c, cx, cz) => 'Bs'.includes(c) && (cx * 7 + cz * 3) % 5 < 3;
 export const cellAt = (cx, cz) => {
   const c = GRID[cz]?.[cx] ?? '#';
-  return c === '#' && broken.has(cz * COLS + cx) ? '.' : c;
+  if ((c === '#' || c === 'c') && broken.has(cz * COLS + cx)) return '.';
+  if (razed && 'BisK'.includes(c)) return heap(c, cx, cz) ? 'd' : '.';
+  return c;
 };
 // Vrai sur le contour de la map (et au-delà), qui est indestructible et infranchissable.
 export const outside = (x, z) => x < CELL || z < CELL || x >= SIZE_X - CELL || z >= SIZE_Z - CELL;
@@ -102,7 +109,7 @@ export function cellDistance(cell, x, z) {
 }
 export const isWall = (cx, cz) => '#B'.includes(cellAt(cx, cz));
 
-const HEIGHTS = { '#': WALL_H, c: CRATE_H };
+const HEIGHTS = { '#': WALL_H, c: CRATE_H, d: HEAP_H };
 export const heightAt = (cx, cz) => HEIGHTS[cellAt(cx, cz)] ?? 0; // hauteur du sol hors immeuble
 
 // ---------- Immeuble ----------
@@ -186,13 +193,31 @@ const shop = GRID.flatMap((row, z) => [...row].flatMap((c, x) => (c === 'K' ? [[
 export const KEBAB = { x: shop[0][0] * CELL, z: shop[0][1] * CELL }; // coin nord-ouest
 BOXES.push(...kebabBoxes(KEBAB.x, KEBAB.z));
 
+// Tout ce qu'une nuke détruit case par case : les murs, sauf le contour de la map, et les caisses.
+export const BREAKABLE = GRID.flatMap((row, z) => [...row].flatMap((c, x) =>
+  ('#c'.includes(c) && x > 0 && z > 0 && x < COLS - 1 && z < ROWS - 1 ? [z * COLS + x] : [])));
+
+// Fait sortir ce qui se trouve là où l'immeuble ou le kebab va se relever.
+const PLOTS = [{ ...BUILDING, top: BUILDING_H + 4.5 }, { x0: KEBAB.x, x1: KEBAB.x + 24, z0: KEBAB.z, z1: KEBAB.z + 20, top: 7 }];
+export function evict(o) {
+  for (const { x0, x1, z0, z1, top } of PLOTS) {
+    if (o.x < x0 - 3 || o.x > x1 + 3 || o.z < z0 - 3 || o.z > z1 + 3 || o.y > top) continue;
+    const sides = [[o.x - x0, 'x', x0 - 3.2], [x1 - o.x, 'x', x1 + 3.2], [o.z - z0, 'z', z0 - 3.2], [z1 - o.z, 'z', z1 + 3.2]];
+    const [, axis, to] = sides.sort((a, b) => a[0] - b[0])[0];
+    o[axis] = to;
+    o.y = 0;
+    return true;
+  }
+  return false;
+}
+
 // Boîtes et rampes rangées par case, pour ne pas toutes les tester à chaque fois.
 const byCell = new Map([...built, ...shop].map(([cx, cz]) => {
   const over = (b) => b.x0 < (cx + 1) * CELL && b.x1 > cx * CELL && b.z0 < (cz + 1) * CELL && b.z1 > cz * CELL;
   return [cz * COLS + cx, { boxes: BOXES.filter(over), ramps: RAMPS.filter(over) }];
 }));
 
-const NONE = [], WALL = [[0, WALL_H]], CRATE = [[0, CRATE_H]];
+const NONE = [], WALL = [[0, WALL_H]], CRATE = [[0, CRATE_H]], HEAP = [[0, HEAP_H]];
 const inside = (b, x, z) => x >= b.x0 && x < b.x1 && z >= b.z0 && z < b.z1;
 
 // Tranches pleines [bas, haut] à la verticale d'un point.
@@ -201,6 +226,7 @@ export function spans(x, z) {
   if (c === '.') return NONE;
   if (c === '#') return WALL;
   if (c === 'c') return CRATE;
+  if (c === 'd') return HEAP;
   const list = [], { boxes, ramps } = byCell.get(cz * COLS + cx);
   for (const b of boxes) if (inside(b, x, z)) list.push([b.y0, b.y1, b.glass]);
   for (const r of ramps) {
@@ -222,6 +248,7 @@ export const obstructed = (x, z, from, to) => spans(x, z).some(([lo, hi]) => hi 
 export function perch(x, y, z) {
   const cx = toCell(x), cz = toCell(z);
   if (cellAt(cx, cz) === '#') return true;
+  if (razed) return false;
   const over = (b) => ['shed', 'vent', 'k-roof', 'k-fascia'].includes(b.kind) && y >= b.y1 - 0.1 && inside(b, x, z);
   return !!byCell.get(cz * COLS + cx)?.boxes.some(over);
 }

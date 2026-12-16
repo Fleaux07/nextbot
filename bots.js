@@ -1,5 +1,5 @@
 // Déplacement des nextbots : recherche de chemin (étages compris) + ligne de vue.
-import { CELL, COLS, ROWS, broken, SIZE_X, SIZE_Z, cellAt, center, floorAt, isWall, obstructed, spans } from './public/map.js';
+import { BREAKABLE, CELL, COLS, GRID, ROWS, broken, setRazed, SIZE_X, SIZE_Z, cellAt, center, floorAt, isWall, obstructed, spans } from './public/map.js';
 
 const RADIUS = 1;
 const HEAD = 3; // hauteur libre nécessaire
@@ -33,54 +33,93 @@ export function clearLine(a, b, r = RADIUS) {
 }
 
 // ---------- Graphe : une case par étage, reliée à ses voisines ----------
-export const nodes = []; // { x, y, z, links }
+export const nodes = []; // { x, y, z, links, i }
 const at = new Map(); // numéro de case -> nœuds de la case
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-{
+const around = (cell) => SIDES.flatMap(([dx, dz]) => at.get(cell + dz * COLS + dx) ?? []);
+
+// Les calculs dans l'immeuble et le kebab sont lourds : on les garde, car seul le contenu des cases concernées compte.
+const known = new Map();
+function remember(key, compute) {
+  if (!known.has(key)) known.set(key, compute());
+  return known.get(key);
+}
+const inBuilding = (cell) => 'BisK'.includes(cellAt(cell % COLS, Math.floor(cell / COLS)));
+const cellOf = (n) => Math.floor(n.z / CELL) * COLS + Math.floor(n.x / CELL);
+function linked(a, b) {
+  const ca = cellOf(a), cb = cellOf(b);
+  if (!inBuilding(ca) && !inBuilding(cb)) return clearLine(a, b);
+  return remember(`${ca},${a.y},${cb},${b.y}`, () => clearLine(a, b));
+}
+
+// Endroits où un bot tient debout dans une case.
+function standing(cell) {
+  const cx = cell % COLS, cz = Math.floor(cell / COLS), x = center(cx), z = center(cz);
+  if (cellAt(cx, cz) === '#') return [];
+  const levels = () => [...new Set([0, ...spans(x, z).map(([, hi]) => hi)])].filter((y) => !obstructed(x, z, y + 0.01, y + HEAD));
+  return (inBuilding(cell) ? remember(cell, levels) : levels())
+    .map((y) => ({ x, y, z, links: [] }));
+}
+
+function buildGraph() {
+  nodes.length = 0;
+  at.clear();
   const all = [];
-  for (let cz = 0; cz < ROWS; cz++) for (let cx = 0; cx < COLS; cx++) {
-    if (cellAt(cx, cz) === '#') continue;
-    const x = center(cx), z = center(cz);
-    const list = [...new Set([0, ...spans(x, z).map(([, hi]) => hi)])]
-      .filter((y) => !obstructed(x, z, y + 0.01, y + HEAD))
-      .map((y) => ({ x, y, z, links: [] }));
-    at.set(cz * COLS + cx, list);
+  for (let cell = 0; cell < ROWS * COLS; cell++) {
+    const list = standing(cell);
+    if (list.length) at.set(cell, list);
     all.push(...list);
   }
-  for (const n of all) {
-    const cx = Math.floor(n.x / CELL), cz = Math.floor(n.z / CELL);
-    for (const [dx, dz] of SIDES)
-      for (const o of at.get((cz + dz) * COLS + cx + dx) ?? []) if (clearLine(n, o)) n.links.push(o);
-  }
+  for (const [cell, list] of at) for (const n of list) for (const o of around(cell)) if (linked(n, o)) n.links.push(o);
   // On ne garde que ce qui est accessible depuis le coin de la map.
   const seen = new Set([all[0]]);
   for (const n of seen) for (const o of n.links) seen.add(o);
-  nodes.push(...seen);
-  nodes.forEach((n, i) => { n.i = i; });
+  for (const n of seen) { n.i = nodes.length; nodes.push(n); }
+}
+buildGraph();
+
+// Recalcule une case qui vient de changer, et ses liens avec ses voisines.
+function refresh(cell) {
+  for (const n of at.get(cell) ?? []) {
+    if (n.i === undefined) continue; // case inaccessible
+    for (const o of around(cell)) o.links = o.links.filter((l) => l !== n);
+    const end = nodes.pop();
+    if (end !== n) { nodes[n.i] = end; end.i = n.i; }
+  }
+  at.delete(cell);
+  const list = standing(cell);
+  if (!list.length) return;
+  at.set(cell, list);
+  for (const n of list) {
+    n.i = nodes.length;
+    nodes.push(n);
+    for (const o of around(cell)) {
+      if (o.i === undefined) continue;
+      if (linked(n, o)) n.links.push(o);
+      if (linked(o, n)) o.links.push(n);
+    }
+  }
 }
 
-// Un mur détruit devient un passage : on ajoute sa case au graphe…
+// Un mur détruit devient un passage, puis se referme quand il est reconstruit.
 export function openWall(cell) {
   if (broken.has(cell)) return;
   broken.add(cell);
-  const cx = cell % COLS, cz = Math.floor(cell / COLS);
-  const n = { x: center(cx), y: 0, z: center(cz), links: [], i: nodes.length };
-  nodes.push(n);
-  at.set(cell, [n]);
-  for (const [dx, dz] of SIDES) for (const o of at.get((cz + dz) * COLS + cx + dx) ?? []) {
-    if (o.i === undefined) continue; // case inaccessible
-    if (clearLine(n, o)) n.links.push(o);
-    if (clearLine(o, n)) o.links.push(n);
-  }
+  refresh(cell);
 }
-// … et on l'enlève quand il est reconstruit.
 export function closeWall(cell) {
-  if (!broken.delete(cell)) return;
-  const [n] = at.get(cell), cx = cell % COLS, cz = Math.floor(cell / COLS);
-  at.delete(cell);
-  for (const [dx, dz] of SIDES) for (const o of at.get((cz + dz) * COLS + cx + dx) ?? []) o.links = o.links.filter((l) => l !== n);
-  const end = nodes.pop();
-  if (end !== n) { nodes[n.i] = end; end.i = n.i; }
+  if (broken.delete(cell)) refresh(cell);
+}
+
+// Nuke : tout tombe d'un coup. L'immeuble et le kebab se relèvent ensemble, les murs un par un avec closeWall.
+export function razeMap() {
+  for (const cell of BREAKABLE) broken.add(cell);
+  setRazed(true);
+  buildGraph();
+}
+export function raiseBuildings() {
+  setRazed(false);
+  buildGraph();
 }
 
 function nearestNode(p) {
@@ -118,6 +157,22 @@ export function farSpawn(avoid) {
     if (d > bestD) { bestD = d; best = { x, y: floorAt(x, z, 2), z }; }
   }
   return best;
+}
+
+// Un endroit accessible à quelques mètres d'un joueur, si possible au même étage.
+export function nearSpawn(p, min = 12, max = 20) {
+  const ring = nodes.filter((n) => { const d = Math.hypot(n.x - p.x, n.z - p.z); return d >= min && d <= max; });
+  if (!ring.length) return farSpawn([p]);
+  const level = Math.min(...ring.map((n) => Math.abs(n.y - p.y)));
+  const list = ring.filter((n) => Math.abs(n.y - p.y) < level + 1), { x, y, z } = list[Math.floor(Math.random() * list.length)];
+  return { x, y, z };
+}
+
+// Une case à ciel ouvert, au hasard, pour un largage (jamais à la place d'un mur détruit).
+const sky = GRID.flatMap((row, z) => [...row].flatMap((c, x) => (c === '.' ? [[x, z]] : [])));
+export function dropSpot() {
+  const [cx, cz] = sky[Math.floor(Math.random() * sky.length)];
+  return { x: center(cx), z: center(cz) };
 }
 
 export function moveBot(bot, players, others, dt) {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clearLine, moveBot, nodes } from '../bots.js';
-import { FLOORS, GRID, HELIPAD, KEBAB, center as caseCentre, floorAt, isWall, toCell } from '../public/map.js';
+import { clearLine, dropSpot, moveBot, nearSpawn, nodes } from '../bots.js';
+import { FLOORS, GRID, HELIPAD, KEBAB, center as caseCentre, floorAt, isWall, obstructed, toCell } from '../public/map.js';
 
 // Les cases sont comptées depuis l'ancien coin de la map, agrandie de 7 cases de chaque côté.
 const center = (c) => caseCentre(c + 7);
@@ -72,4 +72,21 @@ test('le bot entre dans l’immeuble pour attraper un joueur', () => {
   const distance = () => Math.hypot(bot.x - joueur.x, bot.z - joueur.z);
   for (let i = 0; i < 1000 && distance() > 1.6; i++) moveBot(bot, [joueur], [bot], 0.05);
   assert.ok(distance() <= 1.6);
+});
+
+test('l’amongus apparaît près de sa cible, au même étage si possible, et la rattrape', () => {
+  for (const cible of [sol(1, 1), sol(40, 40), { x: HELIPAD.x, y: HELIPAD.y, z: HELIPAD.z }]) for (let i = 0; i < 10; i++) {
+    const bot = { ...nearSpawn(cible), speed: 10.5, goal: null }, d = () => Math.hypot(bot.x - cible.x, bot.z - cible.z);
+    assert.ok(d() >= 12 && d() <= 20);
+    assert.ok(Math.abs(bot.y - cible.y) < 2);
+    for (let j = 0; j < 400 && d() > 1.6; j++) moveBot(bot, [cible], [bot], 0.05);
+    assert.ok(d() <= 1.6);
+  }
+});
+
+test('le sniper est toujours largué sur une case à ciel ouvert', () => {
+  for (let i = 0; i < 300; i++) {
+    const { x, z } = dropSpot();
+    assert.equal(obstructed(x, z, 0, 60), false);
+  }
 });

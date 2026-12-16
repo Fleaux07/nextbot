@@ -1,15 +1,17 @@
 import * as THREE from 'three';
 import {
   BOXES, BUILDING, BUILDING_H, CELL, COLS, CRATE_H, FLOORS, GRID, HELIPAD, RAMPS, ROWS, SIZE_X, SIZE_Z, WALL_H,
-  broken, center, solid, toCell,
+  center, evict, solid, toCell,
 } from './map.js';
 import { BOT_HP, EYE, ORDER, PLAYER_HP, WEAPONS } from './weapons.js';
 import { launch, stepThrown, throwBody, unstick, walk } from './body.js';
 import { makeRagdoll } from './ragdoll.js';
 import { HELI, HOME, heliFloor, stepHeli } from './heli.js';
 import { CAR, VENDOR, nudge, stepCar } from './car.js';
-import { BOOTS, CAR_PRICE } from './shop.js';
-import { createVendor, makeBoots, makeCar } from './models.js';
+import { BOOTS, CAR_PRICE, NUKE_PRICE } from './shop.js';
+import { PLANE } from './events.js';
+import { createDestruction } from './destruction.js';
+import { createVendor, hunterPortrait, makeBoots, makeCar, makeDrop, makeHunter, makePlane } from './models.js';
 import { makeHelicopter } from './helicopter.js';
 import { canvasTexture, mergeBoxes, speckle } from './draw.js';
 import { makeTomato } from './tomato.js';
@@ -77,36 +79,12 @@ function addBoxes(char, height, map) {
   return { mesh, index: new Map(cells.map(([x, z], i) => [z * COLS + x, i])) };
 }
 const walls = addBoxes('#', WALL_H, wallTex);
-// Murs détruits puis reconstruits : hauteur affichée de chaque mur en train de remonter.
-const rising = new Map(); // numéro de case -> 0 à 1
-function setWall(cell, k) {
-  const m = new THREE.Matrix4().makeScale(k ? 1 : 0, k, k ? 1 : 0);
-  walls.mesh.setMatrixAt(walls.index.get(cell), m.setPosition(center(cell % COLS), (k * WALL_H) / 2, center(Math.floor(cell / COLS))));
-  walls.mesh.instanceMatrix.needsUpdate = true;
-}
-function syncWalls(list) {
-  const now = new Set(list);
-  for (const cell of [...broken]) if (!now.has(cell)) { broken.delete(cell); rising.set(cell, 0); }
-  for (const cell of now) {
-    if (broken.has(cell)) continue;
-    broken.add(cell);
-    rising.delete(cell);
-    setWall(cell, 0);
-    effects.rubble(center(cell % COLS), center(Math.floor(cell / COLS)), WALL_H);
-  }
-  if (me.alive && !flying && !driving) unstick(me);
-}
-function updateWalls(dt) {
-  for (const [cell, k] of rising) {
-    const next = Math.min(1, k + dt / 0.6);
-    setWall(cell, next);
-    if (next === 1) rising.delete(cell); else rising.set(cell, next);
-  }
-}
-addBoxes('c', CRATE_H, crateTex);
+const crates = addBoxes('c', CRATE_H, crateTex);
 
 // ---------- Immeuble ----------
 const padLights = [];
+const tower = new THREE.Group(), shopGroup = new THREE.Group(); // l'immeuble et le kebab s'effondrent d'un bloc
+scene.add(tower, shopGroup);
 {
   const lambert = (o) => new THREE.MeshLambertMaterial(o);
   const brick = canvasTexture(256, (g, s) => {
@@ -142,11 +120,11 @@ const padLights = [];
     step: [lambert({ color: 0x8b857b }), lambert({ color: 0xb3ada1 }), cream],
   };
 
-  for (const kind of Object.keys(looks).filter((k) => k !== 'step')) mergeBoxes(scene, BOXES.filter((b) => b.kind === kind), looks[kind]);
+  for (const kind of Object.keys(looks).filter((k) => k !== 'step')) mergeBoxes(tower, BOXES.filter((b) => b.kind === kind), looks[kind]);
 
   // Marches : on glisse sur une pente, mais on voit un escalier.
   const STEPS = 16;
-  mergeBoxes(scene, RAMPS.flatMap((r) => Array.from({ length: STEPS }, (_, i) => {
+  mergeBoxes(tower, RAMPS.flatMap((r) => Array.from({ length: STEPS }, (_, i) => {
     const w = (r.x1 - r.x0) / STEPS, n = r.dir > 0 ? i : STEPS - 1 - i;
     return { x0: r.x0 + n * w, x1: r.x0 + (n + 1) * w, y0: r.y0, y1: r.y0 + ((r.y1 - r.y0) * (i + .5)) / STEPS, z0: r.z0, z1: r.z1 };
   })), looks.step);
@@ -159,7 +137,7 @@ const padLights = [];
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(mx, .02, mz);
   floor.receiveShadow = true;
-  scene.add(floor);
+  tower.add(floor);
 
   // Plafonniers à chaque étage ; seules les lampes du bas éclairent vraiment (les étages ont des fenêtres).
   const lampGeo = new THREE.BoxGeometry(2, .08, .6), lampMat = new THREE.MeshBasicMaterial({ color: 0xfff4d6 });
@@ -168,12 +146,12 @@ const padLights = [];
     if (k === 1) {
       const light = new THREE.PointLight(0xffe2b0, 30, 16);
       light.position.set(x, y - 1, z);
-      scene.add(light);
+      tower.add(light);
     }
     if (solid(x, y + .1, z)) {
       const lamp = new THREE.Mesh(lampGeo, lampMat);
       lamp.position.set(x, y, z);
-      scene.add(lamp);
+      tower.add(lamp);
     }
   }
 
@@ -191,29 +169,29 @@ const padLights = [];
   deck.rotation.x = -Math.PI / 2;
   deck.position.set(px, py + .02, pz);
   deck.receiveShadow = true;
-  scene.add(deck);
+  tower.add(deck);
   const bulb = new THREE.SphereGeometry(.14, 12, 8);
   for (let i = 0; i < 16; i++) {
     const side = Math.floor(i / 4), t = (i % 4) / 4 * size - size / 2, e = size / 2 - .25;
     const [lx, lz] = [[t, -e], [e, t], [-t, e], [-e, -t]][side];
     const light = new THREE.Mesh(bulb, new THREE.MeshBasicMaterial());
     light.position.set(px + Math.max(-e, Math.min(e, lx)), py + .08, pz + Math.max(-e, Math.min(e, lz)));
-    scene.add(light);
+    tower.add(light);
     padLights.push(light.material);
   }
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, 4, 8), lambert({ color: 0xe8e8e8 }));
   pole.position.set(x1 - .25, BUILDING_H + 3, z0 + .25);
-  scene.add(pole);
+  tower.add(pole);
   for (let i = 0; i < 5; i++) {
     const r = .42 - i * .05;
     const ring = new THREE.Mesh(new THREE.CylinderGeometry(r - .05, r, .5, 14, 1, true),
       lambert({ color: i % 2 ? 0xffffff : 0xff5a1f, side: THREE.DoubleSide }));
     ring.rotation.z = Math.PI / 2 + .15;
     ring.position.set(x1 - .6 - i * .49, BUILDING_H + 4.8 - i * .075, z0 + .25);
-    scene.add(ring);
+    tower.add(ring);
   }
 }
-const kebab = buildKebab(scene), vendor = createVendor(scene);
+const kebab = buildKebab(shopGroup), vendor = createVendor(scene);
 sun.shadow.autoUpdate = false; // la map ne bouge pas
 sun.shadow.needsUpdate = true;
 
@@ -233,6 +211,23 @@ const bots = new Map(); // id -> { def, sprite, audio, buffer, tx, tz }
 const effects = createEffects(scene);
 const pickups = createPickups(scene);
 const sounds = createSounds(listener, scene);
+const destruction = createDestruction({
+  scene, camera, sun, ground, tower, shop: shopGroup, walls, crates, effects,
+  onStrike() {
+    if (!joined) return;
+    sounds.here('boom');
+    setTimeout(() => sounds.here('boom'), 900);
+    $('flash').animate([{ opacity: 1 }, { opacity: 1, offset: 0.12 }, { opacity: 0 }], 1800);
+  },
+});
+function syncWalls(m) {
+  const event = destruction.sync(m.broken, m.razed);
+  if (event === 'raised') {
+    if (joined) addFeed('La map se reconstruit');
+    evict(flying ?? driving ?? me); // personne sous l'immeuble qui ressort de terre
+  }
+  if (me.alive && !flying && !driving) unstick(me);
+}
 
 // ---------- Hélicoptère ----------
 const heli = { ...makeHelicopter(), to: { ...HOME, pitch: 0, roll: 0 }, fresh: true, hp: HELI.hp, pilot: 0, bar: makeBar(2.6) };
@@ -316,6 +311,7 @@ function showPurse() {
   $('coins').textContent = purse.coins;
   $('boots').hidden = !purse.boots;
   $('bootsOffer').textContent = purse.boots ? 'Bottes boostées, déjà à tes pieds' : `Bottes boostées, ${BOOTS.price} gemmes`;
+  $('nukeOffer').textContent = `Une nuke, ${NUKE_PRICE} gemmes`;
   $('carOffer').textContent = `La banana car, ${CAR_PRICE} gemmes`;
 }
 showPurse();
@@ -627,6 +623,100 @@ function updateDolls(dt) {
   }
 }
 
+// ---------- Amongus, nuke et avion ----------
+const hunters = new Map(); // id -> { group, bar, audio, to, hp, target }
+function syncHunters(list) {
+  const ids = new Set(list.map((h) => h[0]));
+  for (const [id, h] of hunters) if (!ids.has(id)) {
+    if (h.audio.isPlaying) h.audio.stop();
+    h.bar.dispose();
+    scene.remove(h.group);
+    hunters.delete(id);
+  }
+  for (const [id, x, y, z, hp, target] of list) {
+    let h = hunters.get(id);
+    if (!h) {
+      const group = new THREE.Group(), body = makeHunter(), bar = makeBar(1.6);
+      bar.group.position.y = 3.4;
+      group.add(body, bar.group);
+      group.position.set(x, y, z);
+      scene.add(group);
+      h = { group, body, bar, audio: sounds.loop('stalk', group), hp: 0 };
+      hunters.set(id, h);
+    }
+    if (hp > 0 && h.hp === 0) h.group.position.set(x, y, z); // il vient d'arriver : pas de glissade
+    Object.assign(h, { to: { x, y, z }, hp, target });
+    h.bar.set(hp / BOT_HP);
+    h.bar.group.visible = hp < BOT_HP;
+    h.group.visible = hp > 0;
+  }
+}
+// Renvoie la distance de celui qui me traque.
+function updateHunters(now, k) {
+  let near = Infinity;
+  for (const h of hunters.values()) {
+    const p = h.group.position, dx = h.to.x - p.x, dz = h.to.z - p.z;
+    h.audio.setVolume(joined && h.hp > 0 ? 0.9 : 0);
+    if (Math.hypot(dx, dz) > 0.05) {
+      const yaw = Math.atan2(-dx, -dz), r = h.body.rotation;
+      r.y += Math.atan2(Math.sin(yaw - r.y), Math.cos(yaw - r.y)) * k;
+      r.z = Math.sin(now / 70) * 0.12; // il se dandine en courant
+    }
+    p.lerp(h.to, k);
+    if (h.hp > 0 && h.target === me.id) near = Math.min(near, Math.hypot(p.x - me.x, (p.y - me.y) * 2, p.z - me.z));
+  }
+  return near;
+}
+
+let alertUntil = 0, nuke = null; // nuke : { by, at, beep } pendant le compte à rebours
+function showAlert(text, ms) {
+  $('alert').textContent = text;
+  alertUntil = performance.now() + ms;
+}
+function updateAlert(now) {
+  if (nuke) {
+    const left = Math.max(0, Math.ceil((nuke.at - now) / 1000));
+    if (left !== nuke.beep) {
+      nuke.beep = left;
+      showAlert(`Nuke de ${nuke.by} dans ${left} s`, 1500);
+      if (joined) sounds.here('siren');
+    }
+  }
+  $('alert').hidden = now > alertUntil;
+}
+
+let flight = null; // avion en vol : { group, audio, x, z, dx, dz, start }
+function updatePlane(now) {
+  if (!flight) return;
+  const d = ((now - flight.start) / 1000) * PLANE.speed - PLANE.reach;
+  if (d > PLANE.reach) {
+    if (flight.audio.isPlaying) flight.audio.stop();
+    scene.remove(flight.group);
+    flight = null;
+    return;
+  }
+  flight.group.position.set(flight.x + flight.dx * d, PLANE.y, flight.z + flight.dz * d);
+}
+const drops = new Map(); // id -> { group, chute, gun, to }
+function syncDrops(list) {
+  const ids = new Set(list.map((d) => d[0]));
+  for (const [id, d] of drops) if (!ids.has(id)) { scene.remove(d.group); drops.delete(id); }
+  for (const [id, x, y, z] of list) {
+    let d = drops.get(id);
+    if (!d) {
+      d = makeDrop(makeWeapon('sniper'));
+      d.group.position.set(x, y, z);
+      scene.add(d.group);
+      drops.set(id, d);
+    }
+    d.chute.visible = !d.to || y < d.to.y; // le parachute disparaît au sol
+    d.to = { x, y, z };
+  }
+}
+function updateDrops(now, k) {
+  for (const d of drops.values()) { d.group.position.lerp(d.to, k); d.gun.rotation.y = now / 900; }
+}
+
 // ---------- Lunette du sniper (clic droit) ----------
 const FOV = camera.fov;
 let aiming = false; // clic droit enfoncé
@@ -634,6 +724,7 @@ const scoped = () => aiming && me.alive && !!WEAPONS[weapon]?.zoom && !menuOpen 
 // Plus on zoome, plus la souris est lente.
 const look = () => 0.0022 * (camera.fov / FOV);
 function updateScope() {
+  if (destruction.watching) return;
   const on = scoped(), fov = on ? WEAPONS[weapon].zoom : FOV;
   $('scope').hidden = !on;
   $('cross').hidden = on;
@@ -683,6 +774,52 @@ function addChat({ id, name, text }) {
   while ($('chatLog').children.length > 8) $('chatLog').firstChild.remove();
   setTimeout(() => li.classList.add('old'), 12000);
 }
+
+// ---------- Console admin (touche ²) ----------
+let consoleOpen = false, admin = false;
+const isConsoleKey = (e) => e.code === 'Backquote' || e.key === '²';
+function openConsole() {
+  consoleOpen = true;
+  firing = aiming = false;
+  keys.clear();
+  $('console').hidden = false;
+  $('consoleInput').focus();
+}
+function closeConsole() {
+  if (!consoleOpen) return;
+  consoleOpen = false;
+  $('consoleInput').value = '';
+  $('console').hidden = true;
+}
+function logConsole(text, bad) {
+  const li = document.createElement('li');
+  li.textContent = text;
+  li.classList.toggle('bad', !!bad);
+  $('consoleLog').append(li);
+  while ($('consoleLog').children.length > 6) $('consoleLog').firstChild.remove();
+}
+function setAdmin(on) {
+  admin = on;
+  const input = $('consoleInput');
+  input.type = on ? 'text' : 'password';
+  input.placeholder = on ? 'Commande, par exemple addmoney 50' : 'Mot de passe';
+  input.setAttribute('aria-label', on ? 'Commande' : 'Mot de passe');
+}
+$('console').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('consoleInput').value;
+  $('consoleInput').value = '';
+  if (!text.trim()) return;
+  if (!admin) return send({ type: 'login', password: text.trim().replace(/^CONSOLE_PASSWORD=/, '') }); // au cas où toute la ligne est collée
+  logConsole(`> ${text}`);
+  send({ type: 'command', line: text });
+};
+$('consoleInput').onblur = closeConsole;
+$('consoleInput').onkeydown = (e) => {
+  e.stopPropagation();
+  if (isConsoleKey(e)) { e.preventDefault(); closeConsole(); }
+  if (e.code === 'Escape') { chatClosedAt = performance.now(); closeConsole(); }
+};
 
 // ---------- Joueurs écrasés par une voiture ----------
 let flatUntil = 0, myFlat = null; // myFlat : mon propre corps, visible seulement quand je suis aplati
@@ -819,6 +956,9 @@ function connect() {
     handlers[m.type]?.(m);
   };
   ws.onclose = () => {
+    setAdmin(false);
+    destruction.stop();
+    nuke = null;
     me.alive = false;
     flying = driving = null;
     equip(null);
@@ -912,7 +1052,35 @@ const handlers = {
     }
     equip(weapon && weapon !== 'book' && ammo[weapon] > 0 ? weapon : m.got ?? owned()[0] ?? null);
   },
+  console(m) {
+    if (m.ok !== admin) setAdmin(m.ok);
+    logConsole(m.text, !m.ok);
+  },
   knock: throwPlayer,
+  hunted() {
+    showAlert('Un amongus te traque !', 4000);
+    sounds.here('siren');
+  },
+  nuke(m) { nuke = { by: m.by, at: performance.now() + m.ms, beep: -1 }; },
+  nuked(m) {
+    nuke = null;
+    alertUntil = 0;
+    destruction.start(performance.now());
+    firing = aiming = talking = false;
+    if (joined) addFeed(`La nuke de ${m.by} a tout rasé`);
+  },
+  plane(m) {
+    const group = makePlane();
+    group.position.set(m.x - m.dx * PLANE.reach, PLANE.y, m.z - m.dz * PLANE.reach);
+    group.lookAt(m.x, PLANE.y, m.z);
+    scene.add(group);
+    const audio = sounds.loop('motor', group);
+    audio.setMaxDistance(220);
+    audio.setPlaybackRate(1.7);
+    audio.setVolume(joined ? 0.8 : 0);
+    flight = { group, audio, ...m, start: performance.now() };
+    if (joined) addFeed('Un avion arrive pour larguer un sniper');
+  },
   chat(m) { if (joined) addChat(m); },
   flat(m) {
     const o = others.get(m.id), mine = m.id === me.id;
@@ -920,7 +1088,7 @@ const handlers = {
     if (!joined) return;
     if (mine) sounds.here('squash'); else if (o) sounds.at('squash', o.group.position);
   },
-  walls(m) { syncWalls(m.broken); },
+  walls: syncWalls,
   blast(m) { if (me.alive && !flying && !driving && !thrown() && !flattened()) launch(me, m, me.speed); },
   shot(m) {
     if (!joined) return;
@@ -976,9 +1144,9 @@ const handlers = {
     flying = driving = null;
     equip(null);
     showHealth(0);
-    if (m.by) return startRevenge(m);
+    if (m.by && !m.nuke) return startRevenge(m);
     $('scareImg').hidden = true;
-    $('scareText').textContent = `Tu t’es fait sauter toi-même après ${(m.time / 1000).toFixed(1)} s`;
+    $('scareText').textContent = m.nuke ? `La nuke de ${m.by} t’a rasé après ${(m.time / 1000).toFixed(1)} s` : `Tu t’es fait sauter toi-même après ${(m.time / 1000).toFixed(1)} s`;
     $('scare').hidden = false;
   },
   caught(m) {
@@ -986,6 +1154,14 @@ const handlers = {
     flying = driving = null;
     equip(null);
     $('scareImg').hidden = false;
+    if (m.hunter) {
+      $('scareImg').src = hunterPortrait() || faceURL;
+      $('scareText').textContent = `L’amongus t’a eu après ${(m.time / 1000).toFixed(1)} s`;
+      $('scare').hidden = false;
+      stopScareSound();
+      sounds.here('smack');
+      return;
+    }
     const b = bots.get(m.bot);
     if (!b) return;
     $('scareImg').src = imageURL(b.def);
@@ -1010,6 +1186,8 @@ const handlers = {
     }
     pickups.sync(m.k);
     syncCars(m.c);
+    syncHunters(m.a);
+    syncDrops(m.d);
     {
       const [x, y, z, yaw, pitch, roll, hp, pilot] = m.h;
       if ((hp > 0 && heli.hp === 0) || Math.hypot(x - heli.to.x, z - heli.to.z) > 8) heli.fresh = true;
@@ -1099,6 +1277,7 @@ setVolume();
 const lockPointer = () => Promise.resolve($('view').requestPointerLock?.()).catch(() => {});
 function openMenu() {
   closeChat();
+  closeConsole();
   aiming = false;
   menuOpen = true;
   firing = false;
@@ -1124,7 +1303,7 @@ $('playForm').onsubmit = (e) => {
   lockPointer();
 };
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement || menuOpen || chatting || performance.now() - chatClosedAt < 500) return;
+  if (document.pointerLockElement || menuOpen || chatting || consoleOpen || performance.now() - chatClosedAt < 500) return;
   openMenu();
 });
 
@@ -1222,11 +1401,13 @@ $('botForm').onsubmit = async (e) => {
 addEventListener('keydown', (e) => {
   if (menuOpen) return;
   if (e.code === 'Escape') return openMenu();
+  if (isConsoleKey(e)) { e.preventDefault(); return openConsole(); }
   if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); return openChat(); }
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
-  if (talking && /^Digit[123]$/.test(e.code)) {
+  if (talking && /^Digit[1-4]$/.test(e.code)) {
     if (e.code === 'Digit1') send({ type: 'order' });
     if (e.code === 'Digit2') send({ type: 'buy' });
+    if (e.code === 'Digit3') send({ type: 'nuke' });
     talking = false;
     return;
   }
@@ -1296,12 +1477,12 @@ renderer.setAnimationLoop((now) => {
   last = now;
   const k = 1 - Math.exp(-14 * dt);
   updateDolls(dt);
-  updateWalls(dt);
+  destruction.update(dt);
   updateFlat(dt);
   updateScope();
 
   if (joined) {
-    if (me.alive) {
+    if (me.alive && !destruction.watching) {
       if (flying) flyHeli(dt); else if (driving) driveCar(dt); else if (!thrown()) movePlayer(dt);
       if (now - lastSend > 50) {
         lastSend = now;
@@ -1317,12 +1498,12 @@ renderer.setAnimationLoop((now) => {
       camera.position.set(me.x, me.y + EYE, me.z);
       camera.rotation.set(me.pitch, me.yaw, 0);
     }
-    if (me.alive) { if (flying) fireGun(now); else fire(now); }
+    if (me.alive && !destruction.watching) { if (flying) fireGun(now); else fire(now); }
     kick *= Math.exp(-12 * dt);
     if (weapon) {
       const sway = me.grounded && keys.size ? Math.sin(now / 90) * 0.008 : 0;
       const view = viewModels[weapon];
-      view.visible = !thrown() && !flattened() && !scoped();
+      view.visible = !thrown() && !flattened() && !scoped() && !destruction.watching;
       if (WEAPONS[weapon].melee) { // grand coup de la droite vers la gauche
         swing = Math.min(1, swing + dt / 0.4);
         const hit = Math.sin(Math.PI * Math.sqrt(swing));
@@ -1359,6 +1540,10 @@ renderer.setAnimationLoop((now) => {
     p.z += (b.tz - p.z) * k;
     nearest = Math.min(nearest, Math.hypot(p.x - me.x, (b.ty - me.y) * 2, p.z - me.z));
   }
+  nearest = Math.min(nearest, updateHunters(now, k));
+  updateAlert(now);
+  updatePlane(now);
+  updateDrops(now, k);
   for (const mesh of grenades.values()) {
     mesh.position.lerp(mesh.userData.to, 1 - Math.exp(-25 * dt));
     if (mesh.userData.rocket) effects.smoke(mesh.position);
@@ -1397,6 +1582,7 @@ renderer.setAnimationLoop((now) => {
   $('danger').style.opacity = joined && me.alive ? Math.max(0, Math.min(0.8, 1 - nearest / 16)) : 0;
   $('stamina').firstElementChild.style.transform = `scaleX(${me.stamina})`;
   $('stamina').style.opacity = me.tired ? 0.5 : 1;
+  destruction.film(now);
   renderer.render(scene, camera);
 });
 

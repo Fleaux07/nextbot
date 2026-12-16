@@ -19,6 +19,7 @@ export const BOT_HP = 150;
 export const EYE = 1.65;
 
 // Où apparaissent les armes : [arme, colonne, ligne] sur la grille de map.js
+// (le sniper n'y est pas : il est largué par un avion, voir events.js)
 export const SPOTS = [
   ['pistol', 14, 14], ['pistol', 41, 14], ['pistol', 14, 41], ['pistol', 41, 41],
   ['rifle', 27, 21], ['rifle', 28, 34],
@@ -30,7 +31,6 @@ export const SPOTS = [
   ['pistol', 1, 1], ['pistol', 54, 1], ['pistol', 1, 54], ['pistol', 54, 54],
   ['rifle', 28, 1], ['rifle', 27, 54], ['shotgun', 1, 28], ['launcher', 54, 27],
   ['rpg', 33, 14], ['rpg', 22, 35], ['rpg', 7, 27], ['rpg', 47, 20],
-  ['sniper', 40, 1], ['sniper', 14, 54], ['sniper', 54, 41], ['sniper', 1, 14],
 ];
 
 // Où apparaissent les medkits : [colonne, ligne]. Ils rendent toute la vie.

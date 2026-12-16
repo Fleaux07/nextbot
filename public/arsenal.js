@@ -1,5 +1,6 @@
 // Côté visuel et sonore des armes : modèles 3D, traînées de balles, explosions, barres de vie.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { center, heightAt } from './map.js';
 import { PICKUPS } from './weapons.js';
 
@@ -81,8 +82,37 @@ function makeBook() {
   return group;
 }
 
+// Modèles d'armes d'assets/3d : [fichier, rotation pour que le canon pointe vers -z].
+const FILES = { pistol: ['pistol', Math.PI / 2], rifle: ['ak47', 0], shotgun: ['shotgun', Math.PI / 2], sniper: ['sniper', Math.PI / 2] };
+const guns = {}; // type -> modèle chargé
+const early = []; // armes créées avant la fin du chargement : [type, groupe]
+for (const [type, [file, turn]] of Object.entries(FILES)) {
+  new GLTFLoader().load(`/3d/${file}.glb`, ({ scene }) => {
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const { color } = o.material; // couleurs presque noires dans les fichiers : on les éclaircit
+      o.material = new THREE.MeshLambertMaterial({ color: color.clone().multiplyScalar(1.8).addScalar(0.025) });
+    });
+    // Même longueur et même place en main que l'arme dessinée qu'il remplace.
+    const model = new THREE.Group().add(scene), old = new THREE.Box3().setFromObject(drawWeapon(type));
+    scene.rotation.y = turn;
+    const box = new THREE.Box3().setFromObject(model), k = (old.max.z - old.min.z) / (box.max.z - box.min.z);
+    scene.scale.multiplyScalar(k);
+    scene.position.copy(old.getCenter(new THREE.Vector3())).addScaledVector(box.getCenter(new THREE.Vector3()), -k);
+    guns[type] = model;
+    for (const [t, group] of early) if (t === type) { group.clear(); group.add(model.clone()); }
+  }, undefined, (e) => console.warn(`Modèle introuvable : ${file}`, e));
+}
+
 export function makeWeapon(type) {
   if (type === 'book') return makeBook();
+  if (guns[type]) return new THREE.Group().add(guns[type].clone());
+  const group = drawWeapon(type);
+  if (FILES[type]) early.push([type, group]);
+  return group;
+}
+// Arme dessinée avec des formes simples : RPG, lance-grenades, et secours pour les autres.
+function drawWeapon(type) {
   const group = new THREE.Group();
   for (const p of PARTS[type]) {
     const mesh = new THREE.Mesh(p.geo, mats[p.mat]);
@@ -119,12 +149,13 @@ export function createPickups(scene) {
     spot.add(ring);
     spot.position.set(center(cx), heightAt(cx, cz), center(cz));
     scene.add(spot);
-    return { spot, gun };
+    return { spot, gun, cx, cz };
   });
   return {
     sync: (flags) => flags.forEach((on, i) => { items[i].spot.visible = !!on; }),
     update(now) {
-      for (const { gun } of items) {
+      for (const { spot, gun, cx, cz } of items) {
+        spot.position.y = heightAt(cx, cz); // au sol si sa caisse est détruite
         if (!gun) continue;
         gun.rotation.y = now / 900;
         gun.position.y = .9 + Math.sin(now / 400) * .12;
@@ -159,6 +190,7 @@ export function createEffects(scene) {
   const lineGeo = new THREE.BoxGeometry(.025, .025, 1);
   const ballGeo = new THREE.SphereGeometry(1, 20, 14);
   const lineCube = new THREE.BoxGeometry(1, 1, 1);
+  const shockGeo = new THREE.TorusGeometry(1, .035, 8, 72).rotateX(Math.PI / 2);
   const add = (geo, color, life, update) => {
     const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
     scene.add(mesh);
@@ -185,6 +217,28 @@ export function createEffects(scene) {
           m.material.opacity = .55 * (1 - k);
         });
       }
+    },
+    // Champignon atomique.
+    nuke(x, z, size = 1, shock = 60) {
+      const at = new THREE.Vector3(x, 0, z);
+      const ring = add(shockGeo, 0xffe2b8, 3.2, (m, k) => { m.scale.setScalar(4 + shock * 3.2 * k); m.material.opacity = .85 * (1 - k); });
+      ring.position.set(x, 2, z);
+      add(ballGeo, 0xffa53a, 5, (m, k) => { m.scale.setScalar((6 + 30 * Math.sqrt(k)) * size); m.position.set(x, (10 + 45 * k) * size, z); m.material.opacity = .9 * (1 - k); });
+      add(ballGeo, 0xfff3c0, 2.5, (m, k) => { m.scale.setScalar((5 + 60 * k) * size); m.material.opacity = .8 * (1 - k); }).position.copy(at);
+      for (let i = 0; i < 26; i++) {
+        const a = i * 2.4, stem = i < 10, r = stem ? 5 : 14 + (i % 4) * 6;
+        add(ballGeo, i % 3 ? 0x6b5f55 : 0x8a7565, 6 + Math.random(), (m, k) => {
+          const up = Math.sqrt(k);
+          m.position.set(x + Math.cos(a) * r * up * size, (stem ? i * 5 * up : 52 * up + (i % 5) * 3) * size, z + Math.sin(a) * r * up * size);
+          m.scale.setScalar((stem ? 5 : 9) * (.4 + up) * size);
+          m.material.opacity = .75 * (1 - k * k);
+        });
+      }
+    },
+    // Nuage de poussière au ras du sol.
+    dust(x, z, size) {
+      const y = size * .3, drift = Math.random() * size;
+      add(ballGeo, 0x9a8a76, 1.8 + Math.random(), (m, k) => { m.position.set(x, y + drift * k, z); m.scale.setScalar(size * (.35 + .65 * Math.sqrt(k))); m.material.opacity = .5 * (1 - k); });
     },
     smoke(at) {
       add(ballGeo, 0xd9d5cc, .7, (m, k) => { m.scale.setScalar(.1 + k * .35); m.material.opacity = .5 * (1 - k); }).position.copy(at);
@@ -254,7 +308,7 @@ export function createSounds(listener, scene) {
   };
   const buffers = {
     pistol: noise(.25, 22, .6, 160, .6), rifle: noise(.18, 30, .7, 130, .5), shotgun: noise(.5, 10, .4, 90, .8),
-    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), sniper: noise(.9, 6, .5, 75, .95), rpg: noise(.7, 6, .3, 70, .8), squash: noise(.3, 12, .08, 60, 1), clang: noise(.45, 9, .35, 75, .9), coin: beep(880, 1320), smack: noise(.28, 15, .55, 130, 1),
+    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), siren: beep(660, 440), sniper: noise(.9, 6, .5, 75, .95), rpg: noise(.7, 6, .3, 70, .8), squash: noise(.3, 12, .08, 60, 1), clang: noise(.45, 9, .35, 75, .9), coin: beep(880, 1320), smack: noise(.28, 15, .55, 130, 1),
   };
   // Sons enregistrés (assets/sound) ; les sons synthétisés servent de secours.
   const gains = { pistol: 0.6, rifle: 0.55, shotgun: 0.7, boom: 0.6 };
@@ -316,7 +370,16 @@ export function createSounds(listener, scene) {
     }
     return buf;
   };
-  const loops = { rotor: chop, motor };
+  // Présence inquiétante de l'amongus, en boucle.
+  const stalk = () => {
+    const n = ctx.sampleRate * 2, buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) {
+      const t = i / ctx.sampleRate, beat = t % .5;
+      d[i] = Math.tanh(Math.sin(2 * Math.PI * 52 * t) * Math.exp(-beat * 9) * 2 + Math.sin(2 * Math.PI * (220 + 30 * Math.sin(2 * Math.PI * t)) * t) * .12) * .7;
+    }
+    return buf;
+  };
+  const loops = { rotor: chop, motor, stalk };
 
   return {
     loop(name, parent) {

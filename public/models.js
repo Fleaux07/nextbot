@@ -91,3 +91,72 @@ export function makeBoots() {
   if (boots) group.add(boots.clone()); else barefoot.push(group);
   return group;
 }
+
+// ---------- Amongus ----------
+const HUNTER_H = 3;
+let hunter = null, portrait = '';
+const summoned = [];
+load('amongus', ({ scene }) => {
+  scene.traverse((o) => { if (o.isMesh) { o.material = lambert(o.material); o.castShadow = true; } });
+  const box = new THREE.Box3().setFromObject(scene), k = HUNTER_H / (box.max.y - box.min.y);
+  scene.scale.multiplyScalar(k);
+  scene.position.multiplyScalar(k);
+  scene.position.y -= box.min.y * k;
+  hunter = scene;
+  summoned.splice(0).forEach((group) => group.add(hunter.clone()));
+  portrait = photo(hunter.clone());
+});
+// Image du modèle vu de face, affichée quand il attrape le joueur.
+function photo(model) {
+  const r = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+  r.setSize(512, 512);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, 1, 0.1, 50), light = new THREE.DirectionalLight(0xffffff, 2.5);
+  light.position.set(2, 4, -5);
+  scene.add(model, light, new THREE.HemisphereLight(0xffffff, 0x553333, 1.8));
+  camera.position.set(0.6, 2, -4.6);
+  camera.lookAt(0, HUNTER_H / 2, 0);
+  r.render(scene, camera);
+  const url = r.domElement.toDataURL();
+  r.dispose();
+  r.forceContextLoss();
+  return url;
+}
+export const hunterPortrait = () => portrait;
+export function makeHunter() {
+  const group = new THREE.Group();
+  if (hunter) group.add(hunter.clone()); else summoned.push(group);
+  return group;
+}
+
+// ---------- Avion et caisse larguée ----------
+let airplane = null;
+load('plane', ({ scene }) => {
+  scene.traverse((o) => { if (o.isMesh) o.material = lambert(o.material); });
+  scene.scale.setScalar(5);
+  scene.rotation.y = -Math.PI / 2; // dans le fichier, le nez est vers +x
+  airplane = scene;
+});
+// L'avant de l'avion est vers +z, pour lookAt.
+export const makePlane = () => new THREE.Group().add(airplane?.clone() ?? new THREE.Group());
+
+const canopyGeo = new THREE.SphereGeometry(1.7, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2.4), canopyMat = new THREE.MeshLambertMaterial({ color: 0xe0482e, side: THREE.DoubleSide });
+const ropeGeo = new THREE.CylinderGeometry(0.015, 0.015, 2.2), ropeMat = new THREE.MeshBasicMaterial({ color: 0xdddddd });
+const beamGeo = new THREE.CylinderGeometry(0.35, 0.35, 60, 12, 1, true);
+const beamMat = new THREE.MeshBasicMaterial({ color: 0xffd21f, transparent: true, opacity: 0.28, depthWrite: false, fog: false, side: THREE.DoubleSide });
+// Sniper sous son parachute, avec une colonne de lumière pour le repérer de loin.
+export function makeDrop(gun) {
+  const group = new THREE.Group(), chute = new THREE.Group(), canopy = new THREE.Mesh(canopyGeo, canopyMat), beam = new THREE.Mesh(beamGeo, beamMat);
+  canopy.position.y = 1.9;
+  chute.add(canopy);
+  for (const [x, z] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+    const rope = new THREE.Mesh(ropeGeo, ropeMat);
+    rope.position.set(x * 0.7, 2, z * 0.7);
+    rope.rotation.set(z * 0.6, 0, -x * 0.6);
+    chute.add(rope);
+  }
+  gun.scale.setScalar(2.2);
+  gun.position.y = 0.9;
+  beam.position.y = 30;
+  group.add(chute, gun, beam);
+  return { group, chute, gun };
+}
