@@ -83,3 +83,11 @@ dd { margin: 0; }
 #stains { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
 .stain { position: absolute; width: 75vmin; height: 75vmin; margin: -37.5vmin; animation: stain 7s ease-in forwards; }
 @keyframes stain { 0% { transform: scale(.3); } 2% { transform: scale(1); } 65% { opacity: .97; transform: none; } 100% { opacity: 0; transform: translateY(6vmin); } }
+
+/* Dialogue avec le patron du kebab */
+#talk { position: absolute; left: 50%; bottom: 112px; width: min(360px, calc(100vw - 32px)); transform: translateX(-50%); padding: 14px 18px; background: rgb(12 14 18 / .85); border-radius: 6px; }
+#talk b { font: 400 24px/1.2 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; color: var(--y); }
+#talk p { margin: 2px 0 10px; }
+#talk ul { margin: 0; padding: 0; list-style: none; }
+#talk li { padding: 3px 0; font-weight: 600; }
+kbd { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 6px; text-align: center; font: inherit; color: #000; background: var(--y); border-radius: 3px; text-shadow: none; }

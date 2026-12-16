@@ -55,6 +55,20 @@ export function castShot(o, d, targets) {
   return { hit, end: along(o, d, dist) };
 }
 
+// Coup porté au corps à corps : la cible la plus proche devant le joueur, à portée et sans mur entre les deux.
+export function meleeHit(eye, yaw, targets, reach) {
+  let best = null, bestD = reach;
+  for (const c of targets) {
+    const dx = c.x - eye.x, dz = c.z - eye.z, len = Math.hypot(dx, dz), d = len - c.r;
+    if (d > bestD || c.y > eye.y + 0.8 || c.y + c.h < eye.y - 1.8) continue;
+    if (len > 0.7 && (-Math.sin(yaw) * dx - Math.cos(yaw) * dz) / len < 0.6) continue;
+    const y = Math.min(Math.max(eye.y, c.y + 0.3), c.y + c.h) - eye.y, far = Math.hypot(len, y) || 1;
+    if (rayMap(eye, { x: dx / far, y: y / far, z: dz / far }, far) < far - c.r - 0.1) continue;
+    best = c; bestD = d;
+  }
+  return best;
+}
+
 export function createGrenade(o, d) {
   return { x: o.x, y: o.y, z: o.z, vx: d.x * 24, vy: d.y * 24 + 3, vz: d.z * 24, age: 0 };
 }

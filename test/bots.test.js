@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clearLine, moveBot, nodes } from '../bots.js';
-import { FLOORS, GRID, HELIPAD, KEBAB, center, floorAt, isWall, toCell } from '../public/map.js';
+import { FLOORS, GRID, HELIPAD, KEBAB, center as caseCentre, floorAt, isWall, toCell } from '../public/map.js';
+
+// Les cases sont comptées depuis l'ancien coin de la map, agrandie de 7 cases de chaque côté.
+const center = (c) => caseCentre(c + 7);
 
 const sol = (cx, cz) => ({ x: center(cx), y: 0, z: center(cz) });
 

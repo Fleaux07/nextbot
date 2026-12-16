@@ -10,8 +10,10 @@ import { WebSocketServer } from 'ws';
 import { SIZE_X, SIZE_Z, center, heightAt, solid } from './public/map.js';
 import { BOT_HP, EYE, ORDER, PICKUPS, PLAYER_HP, WEAPONS } from './public/weapons.js';
 import { HELI, HOME, exitSpot, heliFloor, hitboxes, muzzle, seat } from './public/heli.js';
+import { CAR, PARKING, VENDOR, carFloor, carSeat } from './public/car.js';
+import { THROW } from './public/body.js';
 import { farSpawn, moveBot } from './bots.js';
-import { blastDamage, castShot, createGrenade, createTomato, direction, stepGrenade, stepTomato } from './combat.js';
+import { blastDamage, castShot, createGrenade, createTomato, direction, meleeHit, stepGrenade, stepTomato } from './combat.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const ADMIN_CODE = process.env.ADMIN_CODE || '';
@@ -77,6 +79,7 @@ app.use(express.static(path.join(ROOT, 'public')));
 app.use('/sound', express.static(path.join(ROOT, 'assets/sound')));
 app.use('/vendor/three', express.static(path.join(ROOT, 'node_modules/three/build')));
 app.use('/vendor/addons', express.static(path.join(ROOT, 'node_modules/three/examples/jsm')));
+app.use('/images', express.static(path.join(ROOT, 'assets/images')));
 app.use('/3d', express.static(path.join(ROOT, 'assets/3d')));
 app.get('/vendor/omggif.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/omggif/omggif.js')));
 app.use('/files', express.static(FILES, { cacheControl: false, setHeaders: (res) => res.set('Cache-Control', 'no-store') }));
@@ -123,6 +126,7 @@ let tomatoes = [];
 const heli = { pilot: null, deadUntil: 0, nextShot: 0 };
 const resetHeli = () => Object.assign(heli, HOME, { pitch: 0, roll: 0, vy: 0, hp: HELI.hp, deadUntil: 0, pilot: null, emptySince: 0 });
 resetHeli();
+let cars = []; // { id, owner, driver, x, y, z, yaw, v, steer, emptySince }
 let history = []; // positions récentes, pour juger un tir sur ce que le tireur voyait
 const pickups = PICKUPS.map(([type, cx, cz]) => ({ type, x: center(cx), y: heightAt(cx, cz), z: center(cz), readyAt: 0 }));
 let nextId = 1;
@@ -148,10 +152,10 @@ function syncBots() {
 
 function spawn(ws, p) {
   const now = Date.now();
-  leaveHeli(p);
+  leaveVehicle(p);
   Object.assign(p, farSpawn(bots.filter((b) => !b.deadUntil)), {
     alive: true, killer: null, since: now, safeUntil: now + SAFE_MS, hp: PLAYER_HP, weapon: null, nextShot: 0,
-    ammo: Object.fromEntries(ORDER.map((w) => [w, 0])),
+    ammo: Object.fromEntries(ORDER.map((w) => [w, WEAPONS[w].melee ? 1 : 0])), downAt: 0, down: false,
   });
   send(ws, { type: 'spawn', x: p.x, y: p.y, z: p.z });
 }
@@ -179,7 +183,7 @@ function bodies(now, snap = null) {
 
 function killPlayer(p, now, msg, killer = null) {
   p.alive = false;
-  leaveHeli(p);
+  leaveVehicle(p);
   p.killer = killer;
   p.nextTomato = 0;
   p.respawnAt = now + (killer ? REVENGE_MS : RESPAWN_MS);
@@ -226,6 +230,76 @@ function explode(at, { radius, damage }, targets, by, now) {
   if (heliDamage) hurtHeli(heliDamage, by, now);
 }
 
+// ---------- Banana car ----------
+const carOf = (p) => cars.find((c) => c.driver === p);
+
+function leaveVehicle(p) {
+  leaveHeli(p);
+  const car = carOf(p);
+  if (!car) return;
+  car.driver = null;
+  car.v = 0;
+  car.emptySince = Date.now();
+}
+
+function drive(p, car) {
+  car.driver = p;
+  p.weapon = null;
+  Object.assign(p, carSeat(car), { yaw: car.yaw });
+  const { id, x, y, z, yaw } = car;
+  send(p.ws, { type: 'drive', on: true, id, x, y, z, yaw });
+}
+
+// Le patron du kebab sort une voiture : le joueur se retrouve dehors, au volant.
+function orderCar(p) {
+  const now = Date.now();
+  if (heli.pilot === p || carOf(p)) return;
+  if (Math.hypot(p.x - VENDOR.x, p.z - VENDOR.z) > VENDOR.reach + 1 || Math.abs(p.y - VENDOR.y) > 2) return;
+  const wait = (p.nextCar ?? 0) - now;
+  if (wait > 0) return send(p.ws, { type: 'note', text: `Le patron te demande d’attendre ${Math.ceil(wait / 1000)} s` });
+  const spot = PARKING.find((s) => cars.every((c) => Math.hypot(c.x - s.x, c.z - s.z) > 5.5 || (c.owner === p && !c.driver)));
+  const others = cars.filter((c) => c.owner !== p || c.driver);
+  if (!spot || others.length >= CAR.max) return send(p.ws, { type: 'note', text: 'Plus de place devant le kebab, reviens plus tard' });
+  cars = others; // une seule voiture par joueur : l'ancienne est rangée
+  for (const c of cars) if (c.owner === p) c.owner = null;
+  p.nextCar = now + CAR.delay;
+  const car = { id: nextId++, owner: p, driver: null, ...spot, v: 0, steer: 0, emptySince: now };
+  cars.push(car);
+  drive(p, car);
+}
+
+// Monter dans une voiture libre, ou en descendre.
+function enterCar(p, id) {
+  const mine = carOf(p);
+  if (mine) {
+    const to = exitSpot(mine);
+    if (!to) return send(p.ws, { type: 'note', text: 'Impossible de descendre ici' });
+    leaveVehicle(p);
+    Object.assign(p, to);
+    return send(p.ws, { type: 'drive', on: false, ...to });
+  }
+  const car = cars.find((c) => c.id === id);
+  if (!car || car.driver || heli.pilot === p) return;
+  if (Math.hypot(p.x - car.x, p.z - car.z) > CAR.reach + 0.7 || Math.abs(p.y - car.y) > 2) return;
+  drive(p, car);
+}
+
+function moveCar(car, m) {
+  if (![m.x, m.y, m.z, m.yaw, m.v, m.steer].every(Number.isFinite)) return;
+  car.x = Math.min(SIZE_X, Math.max(0, m.x));
+  car.y = Math.min(40, Math.max(0, m.y));
+  car.z = Math.min(SIZE_Z, Math.max(0, m.z));
+  car.v = Math.min(CAR.speed, Math.max(-CAR.speed, m.v));
+  car.steer = Math.min(1, Math.max(-1, m.steer));
+  car.yaw = m.yaw;
+  Object.assign(car.driver, carSeat(car), { yaw: m.yaw });
+}
+
+function updateCars(now) {
+  cars = cars.filter((c) => c.driver || now - c.emptySince < CAR.idle);
+  for (const c of cars) if (!c.driver) c.y = carFloor(c.x, c.z, c.y + 0.1);
+}
+
 // ---------- Hélicoptère ----------
 function leaveHeli(p) {
   if (heli.pilot !== p) return;
@@ -259,7 +333,7 @@ function board(p) {
     Object.assign(p, to);
     return send(p.ws, { type: 'pilot', on: false, ...to });
   }
-  if (heli.pilot || heli.deadUntil) return;
+  if (heli.pilot || heli.deadUntil || carOf(p)) return;
   if (Math.hypot(p.x - heli.x, p.z - heli.z) > HELI.reach + 0.5 || Math.abs(p.y - heli.y) > 2.5) return;
   heli.pilot = p;
   p.weapon = null;
@@ -317,18 +391,27 @@ function snapAt(time, now) {
 function shoot(p, m) {
   const now = Date.now();
   if (!Object.hasOwn(WEAPONS, m.weapon) || ![m.yaw, m.pitch, m.t].every(Number.isFinite)) return;
+  if (p.down) return;
   const w = WEAPONS[m.weapon];
   if (p.ammo[m.weapon] <= 0) return send(p.ws, { type: 'ammo', ammo: p.ammo });
   // Petite tolérance : les messages n'arrivent jamais à intervalle parfait.
   if (now < p.nextShot - 150) return;
   p.nextShot = Math.max(p.nextShot, now - 150) + w.cooldown;
-  p.ammo[m.weapon]--;
+  if (!w.melee) p.ammo[m.weapon]--;
   p.weapon = m.weapon;
   p.safeUntil = 0; // tirer met fin à la protection de départ
 
   const from = { x: p.x, y: p.y + EYE, z: p.z };
   const ends = [];
-  if (m.weapon === 'launcher') {
+  let smack = false; // coup de livre qui touche
+  if (w.melee) {
+    const c = meleeHit(from, m.yaw, bodies(now, snapAt(m.t, now)).filter((c) => c.player !== p && !c.heli && !c.player?.down), w.reach);
+    if (c) {
+      smack = true;
+      if (c.player) knock(c.player, p, m.yaw, now);
+      hurt(c, w.damage, p, now);
+    }
+  } else if (m.weapon === 'launcher') {
     grenades.push({ ...createGrenade(from, direction(m.yaw, m.pitch)), id: nextId++, by: p });
   } else {
     const targets = bodies(now, snapAt(m.t, now)).filter((c) => c.player !== p);
@@ -340,7 +423,17 @@ function shoot(p, m) {
     }
     for (const [c, d] of damage) hurt(c, d, p, now);
   }
-  broadcast({ type: 'shot', id: p.id, weapon: m.weapon, from: [round(from.x), round(from.y), round(from.z)], ends });
+  broadcast({ type: 'shot', id: p.id, weapon: m.weapon, from: [round(from.x), round(from.y), round(from.z)], ends, smack });
+}
+
+// Envoie valser un joueur. Son navigateur calcule la chute, comme pour ses déplacements.
+function knock(p, by, yaw, now) {
+  leaveVehicle(p); // un conducteur est éjecté
+  p.down = true;
+  p.downAt = now;
+  const dx = p.x - by.x, dz = p.z - by.z, d = Math.hypot(dx, dz);
+  const [x, z] = d > 0.3 ? [dx / d, dz / d] : [-Math.sin(yaw), -Math.cos(yaw)];
+  broadcast({ type: 'knock', id: p.id, x: round(p.x), y: round(p.y), z: round(p.z), dx: round(x), dz: round(z) });
 }
 
 function updateGrenades(dt, now) {
@@ -411,6 +504,12 @@ wss.on('connection', (ws) => {
       broadcast(namesMsg());
     } else if (m?.type === 'board' && p?.alive) {
       board(p);
+    } else if (m?.type === 'order' && p?.alive) {
+      orderCar(p);
+    } else if (m?.type === 'car' && p?.alive) {
+      enterCar(p, m.id);
+    } else if (p && carOf(p)) { // au volant
+      if (m?.type === 'steer') moveCar(carOf(p), m);
     } else if (p && heli.pilot === p) { // aux commandes : ni marche, ni arme à la main
       if (m?.type === 'fly') fly(m);
       else if (m?.type === 'gun') shootGun(p, m);
@@ -420,6 +519,9 @@ wss.on('connection', (ws) => {
       p.y = Math.min(40, Math.max(0, m.y));
       p.z = Math.min(SIZE_Z, Math.max(0, m.z));
       p.yaw = m.yaw;
+      // À terre jusqu'à ce que son navigateur dise le contraire (les premiers messages peuvent dater d'avant le coup).
+      const since = Date.now() - p.downAt;
+      p.down = since < 700 || (m.down === true && since < THROW.max * 1000 + 500);
       p.weapon = ORDER.includes(m.weapon) && p.ammo[m.weapon] > 0 ? m.weapon : null;
     } else if (m?.type === 'shoot' && p?.alive) {
       shoot(p, m);
@@ -431,7 +533,8 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     const p = players.get(ws);
     if (!p) return;
-    leaveHeli(p);
+    leaveVehicle(p);
+    for (const c of cars) if (c.owner === p) c.owner = null;
     players.delete(ws);
     broadcast(namesMsg());
   });
@@ -442,7 +545,7 @@ setInterval(() => {
   const now = Date.now();
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (!players.size) { grenades = []; tomatoes = []; history = []; resetHeli(); return; }
+  if (!players.size) { grenades = []; tomatoes = []; history = []; cars = []; resetHeli(); return; }
 
   for (const b of bots) {
     if (b.deadUntil && now > b.deadUntil) {
@@ -455,12 +558,13 @@ setInterval(() => {
   updateGrenades(dt, now);
   updateTomatoes(dt);
   updateHeli(dt, now);
+  updateCars(now);
 
   for (const [ws, p] of players) {
     if (p.alive) {
       p.best = Math.max(p.best, now - p.since);
       const flying = heli.pilot === p;
-      if (!flying) updatePickups(p, now);
+      if (!flying && !carOf(p)) updatePickups(p, now);
       const hit = prey.includes(p) && bots.find((b) => !b.deadUntil && Math.hypot(b.x - p.x, b.z - p.z) < (flying ? 2.6 : CATCH_DIST) && Math.abs(b.y - p.y) < CATCH_HEIGHT);
       if (hit) killPlayer(p, now, { type: 'caught', bot: hit.id });
     } else if (now >= p.respawnAt) {
@@ -480,11 +584,12 @@ setInterval(() => {
   broadcast({
     type: 'state',
     t: now,
-    p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? 1 : 0, p.alive ? now - p.since : 0, p.best,
+    p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? (p.down ? 2 : 1) : 0, p.alive ? now - p.since : 0, p.best,
       p.hp, p.kills, ORDER.indexOf(p.weapon)]),
     b: bots.map((b) => [b.id, r(b.x), r(b.y), r(b.z), b.deadUntil ? 0 : b.hp]),
     g: [...grenades, ...tomatoes].map((g) => [g.id, r(g.x), r(g.y), r(g.z), tomatoes.includes(g) ? 1 : 0]),
     h: [r(heli.x), r(heli.y), r(heli.z), r(heli.yaw), r(heli.pitch), r(heli.roll), heli.deadUntil ? 0 : heli.hp, heli.pilot?.id ?? 0],
+    c: cars.map((c) => [c.id, r(c.x), r(c.y), r(c.z), r(c.yaw), r(c.v), r(c.steer), c.driver?.id ?? 0]),
     k: pickups.map((k) => (now >= k.readyAt ? 1 : 0)),
   });
 }, TICK);

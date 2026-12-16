@@ -32,7 +32,31 @@ const PARTS = {
     box('green', .06, .09, .3, 0, 0, .17), box('dark', .045, .15, .06, 0, -.12, .12, .25),
   ],
 };
+// Livre de CEJM : des pages entre deux couvertures illustrées.
+const cover = new THREE.TextureLoader().load('images/cejmlivre.jpg');
+cover.colorSpace = THREE.SRGBColorSpace;
+cover.anisotropy = 8;
+const bookMats = {
+  pages: new THREE.MeshLambertMaterial({ color: 0xeee8d8 }),
+  plain: new THREE.MeshLambertMaterial({ color: 0x1b8f7a }),
+  cover: new THREE.MeshLambertMaterial({ map: cover, emissive: 0xffffff, emissiveMap: cover, emissiveIntensity: 0.25 }),
+};
+function makeBook() {
+  const group = new THREE.Group(), W = 0.36, H = 0.49, D = 0.07, { pages, plain, cover: image } = bookMats;
+  const add = (w, h, d, x, z, mat) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    mesh.position.set(x, 0, z);
+    group.add(mesh);
+  };
+  add(W - 0.02, H - 0.03, D - 0.01, 0, 0, pages);
+  add(W, H, 0.008, 0, D / 2, [plain, plain, plain, plain, image, plain]);
+  add(W, H, 0.008, 0, -D / 2, [plain, plain, plain, plain, plain, image]);
+  add(0.008, H, D + 0.008, -W / 2, 0, plain);
+  return group;
+}
+
 export function makeWeapon(type) {
+  if (type === 'book') return makeBook();
   const group = new THREE.Group();
   for (const p of PARTS[type]) {
     const mesh = new THREE.Mesh(p.geo, mats[p.mat]);
@@ -183,7 +207,7 @@ export function createSounds(listener, scene) {
   };
   const buffers = {
     pistol: noise(.25, 22, .6, 160, .6), rifle: noise(.18, 30, .7, 130, .5), shotgun: noise(.5, 10, .4, 90, .8),
-    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), empty: beep(140, 120),
+    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), smack: noise(.28, 15, .55, 130, 1),
   };
   // Sons enregistrés (assets/sound) ; les sons synthétisés servent de secours.
   const gains = { pistol: 0.6, rifle: 0.55, shotgun: 0.7, boom: 0.6 };
@@ -236,10 +260,21 @@ export function createSounds(listener, scene) {
     return buf;
   };
 
+  // Petit moteur de voiture, en boucle.
+  const motor = () => {
+    const n = ctx.sampleRate, buf = ctx.createBuffer(1, n, n), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) {
+      const t = i / n, saw = (f) => ((t * f) % 1) * 2 - 1;
+      d[i] = Math.tanh(saw(40) * .5 + saw(80) * .35 + Math.sin(2 * Math.PI * 20 * t) * .5) * .4;
+    }
+    return buf;
+  };
+  const loops = { rotor: chop, motor };
+
   return {
-    rotor(parent) {
+    loop(name, parent) {
       const a = new THREE.PositionalAudio(listener);
-      a.setBuffer(chop());
+      a.setBuffer(buffers[name] ??= loops[name]());
       a.setLoop(true);
       a.setDistanceModel('linear');
       a.setRefDistance(8);
