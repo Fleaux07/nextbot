@@ -17,7 +17,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x9fb0bd);
-scene.fog = new THREE.Fog(0x9fb0bd, 25, 115);
+scene.fog = new THREE.Fog(0x9fb0bd, 30, 135);
 const camera = new THREE.PerspectiveCamera(78, 1, 0.1, 200);
 camera.rotation.order = 'YXZ';
 
@@ -27,7 +27,7 @@ sun.position.set(SIZE_X / 2 + 45, 70, SIZE_Z / 2 + 25);
 sun.target.position.set(SIZE_X / 2, 0, SIZE_Z / 2);
 sun.castShadow = true;
 sun.shadow.mapSize.set(4096, 4096);
-Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, far: 260 });
+Object.assign(sun.shadow.camera, { left: -120, right: 120, top: 120, bottom: -120, far: 260 });
 sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
 
@@ -1055,7 +1055,7 @@ renderer.setAnimationLoop((now) => {
     }
   } else { // vue tournante derrière le menu
     const a = now / 16000;
-    camera.position.set(SIZE_X / 2 + Math.cos(a) * 52, 27, SIZE_Z / 2 + Math.sin(a) * 52);
+    camera.position.set(SIZE_X / 2 + Math.cos(a) * 62, 32, SIZE_Z / 2 + Math.sin(a) * 62);
     camera.lookAt(SIZE_X / 2, 6, SIZE_Z / 2);
   }
 

@@ -16,7 +16,7 @@ test('un mur bloque la ligne droite', () => {
 
 test('le bot rejoint le joueur sans traverser de mur', () => {
   const bot = { ...sol(1, 1), speed: 10, goal: null };
-  const joueur = sol(22, 22);
+  const joueur = sol(28, 28);
   const distance = () => Math.hypot(bot.x - joueur.x, bot.z - joueur.z);
 
   for (let i = 0; i < 1000 && distance() > 1.6; i++) {
@@ -38,7 +38,7 @@ test('chaque étage et le toit sont accessibles', () => {
 
 test('le bot monte sur l’héliport, puis redescend, sans sauter dans le vide', () => {
   const bot = { ...sol(1, 1), speed: 10, goal: null };
-  for (const joueur of [{ x: HELIPAD.x, y: HELIPAD.y, z: HELIPAD.z }, sol(28, 28)]) {
+  for (const joueur of [{ x: HELIPAD.x, y: HELIPAD.y, z: HELIPAD.z }, sol(40, 40)]) {
     const distance = () => Math.hypot(bot.x - joueur.x, 3 * (bot.y - joueur.y), bot.z - joueur.z);
     for (let i = 0; i < 2000 && distance() > 1.6; i++) {
       const avant = bot.y;
@@ -51,8 +51,8 @@ test('le bot monte sur l’héliport, puis redescend, sans sauter dans le vide',
 });
 
 test('le bot entre dans l’immeuble pour attraper un joueur', () => {
-  const bot = { ...sol(1, 28), speed: 10, goal: null };
-  const joueur = sol(18, 12);
+  const bot = { ...sol(1, 40), speed: 10, goal: null };
+  const joueur = sol(24, 18);
   const distance = () => Math.hypot(bot.x - joueur.x, bot.z - joueur.z);
   for (let i = 0; i < 1000 && distance() > 1.6; i++) moveBot(bot, [joueur], [bot], 0.05);
   assert.ok(distance() <= 1.6);

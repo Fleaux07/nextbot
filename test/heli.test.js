@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HELI, HOME, exitSpot, heliBlocked, heliFloor, stepHeli } from '../public/heli.js';
-import { BUILDING, SIZE_X, center, perch } from '../public/map.js';
+import { BUILDING, COLS, SIZE_X, center, perch } from '../public/map.js';
 
 const neuf = (o) => ({ ...HOME, vx: 0, vy: 0, vz: 0, pitch: 0, roll: 0, ...o });
 const voler = (h, commandes, secondes) => {
@@ -27,7 +27,7 @@ test('l’hélico décolle, reste sous le plafond et dans la map', () => {
 });
 
 test('l’hélico ne traverse pas l’immeuble et se repose sur le toit', () => {
-  const h = neuf({ x: BUILDING.x1 + 6, y: 12, z: 60, yaw: Math.PI / 2 });
+  const h = neuf({ x: BUILDING.x1 + 6, y: 12, z: BUILDING.z0 + 16, yaw: Math.PI / 2 });
   voler(h, { f: 1, u: 0.01 }, 4);
   assert.ok(h.x > BUILDING.x1 + HELI.r - 0.1);
   const toit = neuf({ y: 30 });
@@ -38,7 +38,7 @@ test('l’hélico ne traverse pas l’immeuble et se repose sur le toit', () => 
 test('on descend à côté de l’hélico, jamais sur un mur', () => {
   const sol = exitSpot(neuf());
   assert.ok(Math.hypot(sol.x - HOME.x, sol.z - HOME.z) > 2);
-  for (let cx = 1; cx < 29; cx++) for (let cz = 1; cz < 29; cz++) {
+  for (let cx = 1; cx < COLS - 1; cx++) for (let cz = 1; cz < COLS - 1; cz++) {
     const lieu = exitSpot(neuf({ x: center(cx), y: 30, z: center(cz) }));
     if (lieu) assert.equal(perch(lieu.x, lieu.y, lieu.z), false);
   }

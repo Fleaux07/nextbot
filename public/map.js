@@ -11,36 +11,48 @@ const SLAB = 0.3; // épaisseur des planchers
 export const CEILING = FLOORS[1] - SLAB; // plafond du rez-de-chaussée
 
 export const GRID = [
-  '##############################',
-  '#............................#',
-  '#.####.......c......####.....#',
-  '#.#......##......##....#..#..#',
-  '#.#..c...#........#....#..#..#',
-  '#.#......#..c.....#.......#..#',
-  '#.##.##..#........#..###..#..#',
-  '#........................c...#',
-  '#..c.........................#',
-  '#............................#',
-  '#.###..#..............#..###.#',
-  '#.#....#..BBBBiiBBBB..#....#.#',
-  '#.#....#..BissiiiiiB..#..c.#.#',
-  '#.#..c.#..BiiBBiiBiB..#....#.#',
-  '#.........iiiBiiiiii.........#',
-  '#.........iiiiiiBiii.........#',
-  '#.#....#..BiBiiBBiiB..#....#.#',
-  '#.#.c..#..BiiiiiiiiB..#....#.#',
-  '#.#....#..BBBBiiBBBB..#..c.#.#',
-  '#.###..#..............#..###.#',
-  '#............................#',
-  '#...c....................c...#',
-  '#.....##..........####....#..#',
-  '#..#..#...c...#......#....#..#',
-  '#..#..#.......#......#....#..#',
-  '#..#......###.#...c.......##.#',
-  '#..####...#........#..#......#',
-  '#.........#........#..###....#',
-  '#............................#',
-  '##############################',
+  '##########################################',
+  '#........................................#',
+  '#.####..c..#####....c....######...c.###..#',
+  '#.#........#...#...............#......#..#',
+  '#.#..##..c.......####..##...c..#..##..#..#',
+  '#........................................#',
+  '#........................................#',
+  '#.##...................................c.#',
+  '#.#.....####.......c......####.......##..#',
+  '#.#.c...#......##......##....#..#....##..#',
+  '#.......#..c...#........#....#..#........#',
+  '#..##...#......#..c.....#.......#....c.#.#',
+  '#...#...##.##..#........#..###..#.....##.#',
+  '#.c.#..........................c.........#',
+  '#........c...........................#...#',
+  '#.##.................................###.#',
+  '#.##....###..#..............#..###.......#',
+  '#.......#....#..BBBBiiBBBB..#....#.....c.#',
+  '#...c...#....#..BissiiiiiB..#..c.#...##..#',
+  '#.###...#..c.#..BiiBBiiBiB..#....#....#..#',
+  '#.#.............iiiBiiiiii...............#',
+  '#...............iiiiiiBiii.............#.#',
+  '#..#....#....#..BiBiiBBiiB..#....#...###.#',
+  '#..##...#.c..#..BiiiiiiiiB..#....#...c...#',
+  '#.c.....#....#..BBBBiiBBBB..#..c.#.......#',
+  '#.......###..#..............#..###....##.#',
+  '#.###.................................##.#',
+  '#...#.....c....................c.........#',
+  '#...........##..........####....#....#.c.#',
+  '#.##.....#..#...c...#......#....#....#...#',
+  '#.#.c....#..#.......#......#....#....##..#',
+  '#........#......###.#...c.......##.......#',
+  '#..##....####...#........#..#........c.#.#',
+  '#..##...........#........#..###........#.#',
+  '#.c...................................##.#',
+  '#........................................#',
+  '#........................................#',
+  '#.##..####...c...#..#...##..c..####...#..#',
+  '#.#......#..##...#..#....#.........#..#..#',
+  '#.#..c...#..##...####..c.#..###..c....#..#',
+  '#........................................#',
+  '##########################################',
 ];
 
 export const ROWS = GRID.length;
@@ -68,19 +80,20 @@ export const BUILDING = {
 // Tout l'immeuble est fait de boîtes et de rampes, utilisées pour l'affichage ET les collisions.
 export const BOXES = []; // { kind, x0, x1, y0, y1, z0, z1 }
 export const RAMPS = []; // escaliers : { x0, x1, z0, z1, y0, y1, dir } (dir = 1 : monte vers +x)
-export const HELIPAD = { x: 66, z: 62, size: 16, y: BUILDING_H + 0.3 };
+export const HELIPAD = { x: BUILDING.x0 + 26, z: BUILDING.z0 + 18, size: 16, y: BUILDING_H + 0.3 };
 {
   const { x0, x1, z0, z1 } = BUILDING;
   const box = (kind, ax, bx, ay, by, az, bz) => BOXES.push({ kind, x0: ax, x1: bx, y0: ay, y1: by, z0: az, z1: bz });
   const roof = FLOORS.length - 1;
+  const c0 = x0 / CELL, r0 = z0 / CELL; // première colonne et première ligne de l'immeuble
 
   // Rez-de-chaussée : murs de la grille
   for (const [cx, cz] of built)
     if (cellAt(cx, cz) === 'B') box('plaster', cx * CELL, (cx + 1) * CELL, 0, CEILING, cz * CELL, (cz + 1) * CELL);
 
   // Escaliers en zigzag : volées côté nord vers l'est, volées côté sud vers l'ouest
-  const sx0 = 12 * CELL, sx1 = 14 * CELL;
-  const lane = (k) => (12 + (k % 2)) * CELL; // z de la volée qui part de l'étage k
+  const sx0 = (c0 + 2) * CELL, sx1 = (c0 + 4) * CELL;
+  const lane = (k) => (r0 + 1 + (k % 2)) * CELL; // z de la volée qui part de l'étage k
   for (let k = 0; k < roof; k++)
     RAMPS.push({ x0: sx0, x1: sx1, z0: lane(k), z1: lane(k) + CELL, y0: FLOORS[k], y1: FLOORS[k + 1], dir: k % 2 ? -1 : 1 });
 
@@ -112,11 +125,12 @@ export const HELIPAD = { x: 66, z: 62, size: 16, y: BUILDING_H + 0.3 };
       wall(z0, z1, (a, b, ay, by) => box('brick', x, x + T, ay, by, Math.max(a, z0 + T), Math.min(b, z1 - T)));
 
     // Cloisons, avec des passages d'une case qui changent à chaque étage
-    const doorsA = up ? [12, 16] : [14, 17], doorB = up ? 14 : 11;
+    const doorsA = (up ? [1, 5] : [3, 6]).map((n) => r0 + n), doorB = c0 + (up ? 4 : 1);
+    const wx = (c0 + 6) * CELL, wz = (r0 + 4) * CELL;
     for (let cz = z0 / CELL; cz < z1 / CELL; cz++)
-      if (!doorsA.includes(cz)) box('plaster', 63.9, 64.1, y, top, Math.max(cz * CELL, z0 + T), Math.min((cz + 1) * CELL, z1 - T));
-    for (let cx = x0 / CELL; cx < 16; cx++)
-      if (cx !== doorB) box('plaster', Math.max(cx * CELL, x0 + T), Math.min((cx + 1) * CELL, 63.9), y, top, 59.9, 60.1);
+      if (!doorsA.includes(cz)) box('plaster', wx - 0.1, wx + 0.1, y, top, Math.max(cz * CELL, z0 + T), Math.min((cz + 1) * CELL, z1 - T));
+    for (let cx = x0 / CELL; cx < c0 + 6; cx++)
+      if (cx !== doorB) box('plaster', Math.max(cx * CELL, x0 + T), Math.min((cx + 1) * CELL, wx - 0.1), y, top, wz - 0.1, wz + 0.1);
   }
 
   // Toit : rebord, climatiseurs (trop hauts pour grimper dessus) et héliport
@@ -125,7 +139,7 @@ export const HELIPAD = { x: 66, z: 62, size: 16, y: BUILDING_H + 0.3 };
   box('edge', x0, x1, y, y + 1, z1 - P, z1);
   box('edge', x0, x0 + P, y, y + 1, z0 + P, z1 - P);
   box('edge', x1 - P, x1, y, y + 1, z0 + P, z1 - P);
-  for (const z of [60, 67]) box('vent', 45, 48, y, y + 2.8, z, z + 2.4);
+  for (const z of [z0 + 16, z0 + 23]) box('vent', x0 + 5, x0 + 8, y, y + 2.8, z, z + 2.4);
   const { x: px, z: pz, size } = HELIPAD;
   box('pad', px - size / 2, px + size / 2, y, HELIPAD.y, pz - size / 2, pz + size / 2);
 }

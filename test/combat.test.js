@@ -63,16 +63,16 @@ test('une explosion blesse selon la distance, pas à travers un mur', () => {
 });
 
 test('dans l’immeuble, le plafond arrête les balles', () => {
-  assert.equal(solid(center(14), 2, center(14)), false);
-  assert.equal(solid(center(14), CEILING + 0.1, center(14)), true);
-  const { end } = castShot(oeil(14, 14), direction(0, Math.PI / 2 - 0.01), []);
+  assert.equal(solid(center(20), 2, center(20)), false);
+  assert.equal(solid(center(20), CEILING + 0.1, center(20)), true);
+  const { end } = castShot(oeil(20, 20), direction(0, Math.PI / 2 - 0.01), []);
   assert.ok(end.y > CEILING - 0.2 && end.y < CEILING + 0.2);
 });
 
 test('dans les étages, on tire par les fenêtres mais pas à travers la façade', () => {
-  const tir = (x) => castShot({ x, y: FLOORS[2] + 2, z: 46 }, direction(0, 0), []).end.z;
-  assert.ok(tir(center(17)) < 40);
-  assert.ok(tir(center(17) + 1.6) > 44);
+  const tir = (x) => castShot({ x, y: FLOORS[2] + 2, z: 70 }, direction(0, 0), []).end.z;
+  assert.ok(tir(center(23)) < 64);
+  assert.ok(tir(center(23) + 1.6) > 68);
 });
 
 // Le tueur est en (5,1) et regarde vers l'ouest, donc vers le lanceur placé en (4,1).
