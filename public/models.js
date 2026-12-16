@@ -73,3 +73,21 @@ export function makeCar() {
     },
   };
 }
+
+// ---------- Bottes boostées ----------
+let boots = null;
+const barefoot = []; // joueurs arrivés avant la fin du chargement
+load('boots', ({ scene }) => {
+  scene.traverse((o) => { if (o.isMesh) { o.material = lambert(o.material); o.castShadow = true; } });
+  scene.rotation.y = Math.PI; // la pointe du modèle est vers +z
+  scene.position.z = 0.03;
+  boots = scene;
+  barefoot.splice(0).forEach((group) => group.add(boots.clone()));
+});
+
+// La paire, posée au sol, aux dimensions d'un joueur.
+export function makeBoots() {
+  const group = new THREE.Group();
+  if (boots) group.add(boots.clone()); else barefoot.push(group);
+  return group;
+}

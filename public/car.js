@@ -5,8 +5,8 @@ export const CAR = {
   hp: 200, blast: { radius: 6, damage: 90 }, // comme l'hélico, elle explose à 0
   r: 1.35, h: 1.8, step: 0.4, // collisions
   speed: 22, reverse: 8, accel: 13, brake: 30, reach: 3.5,
-  idle: 45000, // ms : une voiture abandonnée disparaît
-  delay: 10000, // ms entre deux demandes au patron
+  idle: 120000, // ms : une voiture abandonnée disparaît
+  flat: 3000, crush: 3, // un piéton écrasé reste aplati 3 s ; crush : vitesse minimale pour écraser
   max: 12,
 };
 
@@ -24,6 +24,13 @@ export const carSeat = (c) => ({ x: c.x, y: c.y + 0.55, z: c.z });
 // Cibles pour les tirs : avant, milieu et arrière. Le conducteur dépasse, on peut donc aussi le viser.
 export const carBoxes = (c) => [[-1.7, 1.1, 0.8], [0, 1.1, 1.1], [1.6, 1.9, 0.8]].map(([back, h, r]) =>
   ({ x: c.x + Math.sin(c.yaw) * back, y: c.y + 0.3, z: c.z + Math.cos(c.yaw) * back, r, h, car: c }));
+
+// Vrai si la voiture roule sur ce joueur.
+export function runsOver(c, p) {
+  if (Math.abs(c.v) < CAR.crush || p.y - c.y > 1 || c.y - p.y > 1) return false;
+  const dx = p.x - c.x, dz = p.z - c.z, sin = Math.sin(c.yaw), cos = Math.cos(c.yaw);
+  return Math.abs(dx * sin + dz * cos) < 2.7 && Math.abs(dx * cos - dz * sin) < 1.3;
+}
 
 // ---------- Chocs entre voitures ----------
 const LOBES = [-1.35, 1.35], LOBE_R = 1.2; // chaque voiture est faite de deux disques

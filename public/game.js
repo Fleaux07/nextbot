@@ -8,8 +8,8 @@ import { launch, stepThrown, throwBody, unstick, walk } from './body.js';
 import { makeRagdoll } from './ragdoll.js';
 import { HELI, HOME, heliFloor, stepHeli } from './heli.js';
 import { CAR, VENDOR, nudge, stepCar } from './car.js';
-import { BOOTS } from './shop.js';
-import { createVendor, makeCar } from './models.js';
+import { BOOTS, CAR_PRICE } from './shop.js';
+import { createVendor, makeBoots, makeCar } from './models.js';
 import { makeHelicopter } from './helicopter.js';
 import { canvasTexture, mergeBoxes, speckle } from './draw.js';
 import { makeTomato } from './tomato.js';
@@ -315,7 +315,8 @@ let purse = { coins: 0, boots: false };
 function showPurse() {
   $('coins').textContent = purse.coins;
   $('boots').hidden = !purse.boots;
-  $('bootsOffer').textContent = purse.boots ? 'Bottes boostées, déjà à tes pieds' : `Bottes pour sauter haut, ${BOOTS.price} d20`;
+  $('bootsOffer').textContent = purse.boots ? 'Bottes boostées, déjà à tes pieds' : `Bottes boostées, ${BOOTS.price} gemmes`;
+  $('carOffer').textContent = `La banana car, ${CAR_PRICE} gemmes`;
 }
 showPurse();
 
@@ -398,6 +399,7 @@ function nearCar() {
 
 // Touche E : sortir du véhicule, sinon ce qu'il y a de plus proche.
 function interact() {
+  if (flattened()) return;
   if (flying) send({ type: 'board' });
   else if (driving) send({ type: 'car' });
   else if (nearVendor()) talking = !talking;
@@ -405,10 +407,10 @@ function interact() {
   else if (nearCar()) send({ type: 'car', id: nearCar() });
 }
 function updatePrompt() {
-  const free = joined && me.alive && !flying && !driving;
+  const free = joined && me.alive && !flying && !driving && !flattened();
   if (!free || !nearVendor()) talking = false;
   $('talk').hidden = !talking;
-  const text = !joined || !me.alive || talking ? ''
+  const text = !joined || !me.alive || talking || flattened() ? ''
     : flying ? 'Espace : monter, Maj : descendre, E : sortir'
     : driving ? 'Espace : freiner, E : descendre'
     : nearVendor() ? 'E : parler au patron'
@@ -553,20 +555,6 @@ function playerBody(id) {
   return group;
 }
 
-// Bottes boostées, visibles aux pieds de ceux qui les ont.
-const bootMats = [0xd63a2a, 0xffd21f].map((color) => new THREE.MeshLambertMaterial({ color }));
-const bootGeos = [new THREE.BoxGeometry(0.24, 0.3, 0.44), new THREE.BoxGeometry(0.28, 0.1, 0.52)];
-function makeBoots() {
-  const group = new THREE.Group();
-  for (const side of [-1, 1]) bootGeos.forEach((geo, i) => {
-    const mesh = new THREE.Mesh(geo, bootMats[i]);
-    mesh.position.set(side * 0.2, i ? 0.05 : 0.25, -0.1);
-    group.add(mesh);
-  });
-  group.visible = false;
-  return group;
-}
-
 function addOther(id) {
   const group = new THREE.Group(), body = playerBody(id);
   const c = document.createElement('canvas');
@@ -584,7 +572,8 @@ function addOther(id) {
   const hand = new THREE.Group();
   hand.position.set(0.42, 1.05, -0.35);
   hand.scale.setScalar(1.3);
-  const boots = makeBoots();
+  const boots = makeBoots(); // bottes boostées, visibles seulement si le joueur les a
+  boots.visible = false;
   body.add(boots);
   group.add(body, tag, bar.group, hand);
   scene.add(group);
@@ -636,6 +625,26 @@ function updateDolls(dt) {
     } else if (root.age > 6 || (!mine && !o)) { removeDoll(id); continue; }
     doll.update(dt);
   }
+}
+
+// ---------- Joueurs écrasés par une voiture ----------
+let flatUntil = 0, myFlat = null; // myFlat : mon propre corps, visible seulement quand je suis aplati
+const flattened = () => me.alive && performance.now() < flatUntil;
+// Écrase le corps en galette, ou le regonfle.
+const squash = (body, flat, dt) => {
+  const s = body.scale, k = 1 - Math.exp(-(flat ? 30 : 12) * dt);
+  s.y += ((flat ? 0.08 : 1) - s.y) * k;
+  s.x = s.z = 1 + (1 - s.y) * 0.8;
+};
+function updateFlat(dt) {
+  const flat = flattened();
+  $('flat').hidden = !flat;
+  if (flat && !myFlat) { myFlat = playerBody(me.id); scene.add(myFlat); }
+  if (!flat && myFlat) { myFlat.userData.dispose(); myFlat = null; }
+  if (!myFlat) return;
+  squash(myFlat, true, dt);
+  myFlat.position.set(me.x, me.y + 0.02, me.z);
+  myFlat.rotation.y = me.yaw;
 }
 
 // ---------- Réseau ----------
@@ -724,7 +733,7 @@ function cycle(step) {
 }
 const sendMove = () => send({ type: 'move', x: me.x, y: me.y, z: me.z, yaw: me.yaw, weapon, down: thrown() });
 function fire(now) {
-  if (!firing || !weapon || thrown() || menuOpen || now < nextShot) return;
+  if (!firing || !weapon || thrown() || flattened() || menuOpen || now < nextShot) return;
   nextShot = now + WEAPONS[weapon].cooldown;
   sendMove();
   // serverTime - 70 : instant affiché à l'écran, en comptant le lissage des mouvements.
@@ -833,6 +842,7 @@ const handlers = {
     $('stains').replaceChildren();
     stopScareSound();
     removeDoll(me.id);
+    flatUntil = 0;
     ammo = { book: 1 };
     equip('book');
     showHealth(PLAYER_HP);
@@ -846,8 +856,14 @@ const handlers = {
     equip(weapon && weapon !== 'book' && ammo[weapon] > 0 ? weapon : m.got ?? owned()[0] ?? null);
   },
   knock: throwPlayer,
+  flat(m) {
+    const o = others.get(m.id), mine = m.id === me.id;
+    if (mine) { flatUntil = performance.now() + m.ms; me.fly = null; firing = false; }
+    if (!joined) return;
+    if (mine) sounds.here('squash'); else if (o) sounds.at('squash', o.group.position);
+  },
   walls(m) { syncWalls(m.broken); },
-  blast(m) { if (me.alive && !flying && !driving && !thrown()) launch(me, m, me.speed); },
+  blast(m) { if (me.alive && !flying && !driving && !thrown() && !flattened()) launch(me, m, me.speed); },
   shot(m) {
     if (!joined) return;
     const from = new THREE.Vector3(...m.from);
@@ -1194,6 +1210,7 @@ function movePlayer(dt) {
   const on = (...c) => c.some((k) => keys.has(k));
   let f = on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown');
   let s = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft');
+  if (flattened()) f = s = 0;
   const len = Math.hypot(f, s);
   if (len) { f /= len; s /= len; }
 
@@ -1202,9 +1219,9 @@ function movePlayer(dt) {
   if (me.stamina === 0) me.tired = true;
   else if (me.stamina > 0.3) me.tired = false;
 
-  const v = sprint ? SPRINT : WALK, sin = Math.sin(me.yaw), cos = Math.cos(me.yaw);
+  const v = (sprint ? SPRINT : WALK) * (purse.boots ? BOOTS.speed : 1), sin = Math.sin(me.yaw), cos = Math.cos(me.yaw);
   me.speed = { vx: (-sin * f + cos * s) * v, vz: (-cos * f - sin * s) * v };
-  walk(me, { ...me.speed, jump: on('Space') ? (purse.boots ? BOOTS.jump : JUMP) : 0 }, dt);
+  walk(me, { ...me.speed, jump: on('Space') && !flattened() ? (purse.boots ? BOOTS.jump : JUMP) : 0 }, dt);
 }
 
 // ---------- Boucle ----------
@@ -1215,6 +1232,7 @@ renderer.setAnimationLoop((now) => {
   const k = 1 - Math.exp(-14 * dt);
   updateDolls(dt);
   updateWalls(dt);
+  updateFlat(dt);
 
   if (joined) {
     if (me.alive) {
@@ -1228,6 +1246,7 @@ renderer.setAnimationLoop((now) => {
     else if (flying) chaseCamera(flying, 4, 13);
     else if (driving) chaseCamera(driving, 2.6, 7);
     else if (thrown()) chaseCamera(me, 1.8, 5.5);
+    else if (flattened()) chaseCamera(me, 1.8, 4);
     else {
       camera.position.set(me.x, me.y + EYE, me.z);
       camera.rotation.set(me.pitch, me.yaw, 0);
@@ -1237,7 +1256,7 @@ renderer.setAnimationLoop((now) => {
     if (weapon) {
       const sway = me.grounded && keys.size ? Math.sin(now / 90) * 0.008 : 0;
       const view = viewModels[weapon];
-      view.visible = !thrown();
+      view.visible = !thrown() && !flattened();
       if (WEAPONS[weapon].melee) { // grand coup de la droite vers la gauche
         swing = Math.min(1, swing + dt / 0.4);
         const hit = Math.sin(Math.PI * Math.sqrt(swing));
@@ -1298,7 +1317,11 @@ renderer.setAnimationLoop((now) => {
     const hit = Math.sin(Math.PI * Math.sqrt(o.swing));
     o.hand.rotation.set(-1.3 * hit, 0.8 * hit, 0);
     o.hand.position.set(0.42 - 0.3 * hit, 1.05 + 0.15 * hit, -0.35 - 0.35 * hit);
-    o.tag.position.y = pilot ? 3.1 : 2.15;
+    const flat = o.alive === 3;
+    squash(o.body, flat, dt);
+    if (flat) o.hand.visible = false;
+    o.tag.position.y = pilot ? 3.1 : flat ? 0.8 : 2.15;
+    o.bar.group.position.y = flat ? 0.6 : 1.95;
     const p = o.group.position;
     if (o.fresh) { p.set(o.tx, o.ty, o.tz); o.fresh = false; }
     if (!dolls.has(id)) { p.x += (o.tx - p.x) * k; p.y += (o.ty - p.y) * k; p.z += (o.tz - p.z) * k; }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CAR, PARKING, VENDOR, carBlocked, carBoxes, carHit, nudge, stepCar } from '../public/car.js';
+import { CAR, PARKING, VENDOR, carBlocked, carBoxes, carHit, nudge, runsOver, stepCar } from '../public/car.js';
 import { exitSpot } from '../public/heli.js';
 import { obstructed, toCell, cellAt } from '../public/map.js';
 
@@ -68,4 +68,13 @@ test('une voiture lancée rebondit sur une voiture qui ne bouge pas', () => {
 test('les tirs touchent la carrosserie, et la tête du conducteur dépasse', () => {
   const zones = carBoxes(garee());
   assert.ok(zones.every((z) => z.car && z.y + z.h < 2.35));
+});
+
+test('la voiture écrase un piéton sur son passage, seulement si elle roule', () => {
+  const c = { ...garee(), v: 10 }, devant = { x: c.x + 2, y: 0, z: c.z }; // elle roule vers +x
+  assert.equal(runsOver(c, devant), true);
+  assert.equal(runsOver({ ...c, v: 0 }, devant), false);
+  assert.equal(runsOver(c, { ...devant, z: c.z + 2 }), false); // à côté
+  assert.equal(runsOver(c, { ...devant, x: c.x + 4 }), false); // trop loin devant
+  assert.equal(runsOver(c, { ...devant, y: 2 }), false); // il saute par-dessus
 });
