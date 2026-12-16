@@ -2,6 +2,9 @@
 // '#' = mur, 'c' = caisse (on peut sauter dessus), '.' = sol
 // 'B' = mur de l'immeuble, 'i' = intérieur de l'immeuble (et ses portes), 's' = escalier
 // La grille décrit le rez-de-chaussée ; les étages de l'immeuble sont construits plus bas.
+// 'K' = kebab et sa terrasse (plan détaillé dans kebab-plan.js)
+import { kebabBoxes } from './kebab-plan.js';
+
 export const CELL = 4;
 export const WALL_H = 6;
 export const CRATE_H = 1.4;
@@ -13,11 +16,11 @@ export const CEILING = FLOORS[1] - SLAB; // plafond du rez-de-chaussée
 export const GRID = [
   '##########################################',
   '#........................................#',
-  '#.####..c..#####....c....######...c.###..#',
-  '#.#........#...#...............#......#..#',
-  '#.#..##..c.......####..##...c..#..##..#..#',
-  '#........................................#',
-  '#........................................#',
+  '#.####..c..#####.KKKKKK..######...c.###..#',
+  '#.#........#...#.KKKKKK........#......#..#',
+  '#.#..##..c.......KKKKKK.....c..#..##..#..#',
+  '#................KKKKKK..................#',
+  '#................KKKKKK..................#',
   '#.##...................................c.#',
   '#.#.....####.......c......####.......##..#',
   '#.#.c...#......##......##....#..#....##..#',
@@ -144,8 +147,13 @@ export const HELIPAD = { x: BUILDING.x0 + 26, z: BUILDING.z0 + 18, size: 16, y: 
   box('pad', px - size / 2, px + size / 2, y, HELIPAD.y, pz - size / 2, pz + size / 2);
 }
 
+// ---------- Kebab ----------
+const shop = GRID.flatMap((row, z) => [...row].flatMap((c, x) => (c === 'K' ? [[x, z]] : [])));
+export const KEBAB = { x: shop[0][0] * CELL, z: shop[0][1] * CELL }; // coin nord-ouest
+BOXES.push(...kebabBoxes(KEBAB.x, KEBAB.z));
+
 // Boîtes et rampes rangées par case, pour ne pas toutes les tester à chaque fois.
-const byCell = new Map(built.map(([cx, cz]) => {
+const byCell = new Map([...built, ...shop].map(([cx, cz]) => {
   const over = (b) => b.x0 < (cx + 1) * CELL && b.x1 > cx * CELL && b.z0 < (cz + 1) * CELL && b.z1 > cz * CELL;
   return [cz * COLS + cx, { boxes: BOXES.filter(over), ramps: RAMPS.filter(over) }];
 }));
@@ -160,7 +168,7 @@ export function spans(x, z) {
   if (c === '#') return WALL;
   if (c === 'c') return CRATE;
   const list = [], { boxes, ramps } = byCell.get(cz * COLS + cx);
-  for (const b of boxes) if (inside(b, x, z)) list.push([b.y0, b.y1]);
+  for (const b of boxes) if (inside(b, x, z)) list.push([b.y0, b.y1, b.glass]);
   for (const r of ramps) {
     if (!inside(r, x, z)) continue;
     const t = (x - r.x0) / (r.x1 - r.x0);
@@ -169,18 +177,18 @@ export function spans(x, z) {
   return list;
 }
 
-// Vrai si le point est dans un mur, une caisse, un plancher ou un escalier.
-export const solid = (x, y, z) => spans(x, z).some(([lo, hi]) => y >= lo && y < hi);
+// Vrai si une balle s'arrête en ce point : mur, caisse, plancher, escalier… mais pas une vitre.
+export const solid = (x, y, z) => spans(x, z).some(([lo, hi, glass]) => !glass && y >= lo && y < hi);
 
 // Vrai si quelque chose de plein se trouve entre les hauteurs from et to.
 export const obstructed = (x, z, from, to) => spans(x, z).some(([lo, hi]) => hi > from && lo < to);
 
-// Vrai au-dessus d'un endroit où les bots ne peuvent pas aller (murs, abri et climatiseurs du toit) :
+// Vrai au-dessus d'un endroit où les bots ne peuvent pas aller (murs, abri et climatiseurs du toit, toit du kebab) :
 // un joueur ne doit pas pouvoir s'y poser.
 export function perch(x, y, z) {
   const cx = toCell(x), cz = toCell(z);
   if (cellAt(cx, cz) === '#') return true;
-  const over = (b) => (b.kind === 'shed' || b.kind === 'vent') && y >= b.y1 - 0.1 && inside(b, x, z);
+  const over = (b) => ['shed', 'vent', 'k-roof', 'k-fascia'].includes(b.kind) && y >= b.y1 - 0.1 && inside(b, x, z);
   return !!byCell.get(cz * COLS + cx)?.boxes.some(over);
 }
 

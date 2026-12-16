@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blastDamage, castShot, createGrenade, createTomato, direction, stepGrenade, stepTomato } from '../combat.js';
-import { CEILING, FLOORS, center, heightAt, isWall, solid, toCell } from '../public/map.js';
+import { CEILING, FLOORS, KEBAB, obstructed, center, heightAt, isWall, solid, toCell } from '../public/map.js';
 import { PICKUPS, SPOTS, WEAPONS } from '../public/weapons.js';
 
 const cible = (cx, cz) => ({ x: center(cx), y: 0, z: center(cz), r: 0.5, h: 1.8 });
@@ -73,6 +73,13 @@ test('dans les étages, on tire par les fenêtres mais pas à travers la façade
   const tir = (x) => castShot({ x, y: FLOORS[2] + 2, z: 70 }, direction(0, 0), []).end.z;
   assert.ok(tir(center(23)) < 64);
   assert.ok(tir(center(23) + 1.6) > 68);
+});
+
+test('la vitrine du kebab bloque les joueurs mais laisse passer les balles', () => {
+  const x = KEBAB.x + 6, z = KEBAB.z + 15.8;
+  assert.equal(obstructed(x, z, 1.3, 2), true);
+  assert.equal(solid(x, 2, z), false);
+  assert.equal(solid(x, 0.5, z), true);
 });
 
 // Le tueur est en (5,1) et regarde vers l'ouest, donc vers le lanceur placé en (4,1).

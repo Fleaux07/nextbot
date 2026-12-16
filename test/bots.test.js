@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clearLine, moveBot, nodes } from '../bots.js';
-import { FLOORS, GRID, HELIPAD, center, floorAt, isWall, toCell } from '../public/map.js';
+import { FLOORS, GRID, HELIPAD, KEBAB, center, floorAt, isWall, toCell } from '../public/map.js';
 
 const sol = (cx, cz) => ({ x: center(cx), y: 0, z: center(cz) });
 
@@ -45,6 +45,19 @@ test('le bot monte sur l’héliport, puis redescend, sans sauter dans le vide',
       moveBot(bot, [joueur], [bot], 0.05);
       assert.ok(Math.abs(bot.y - avant) < 1.5);
       assert.equal(bot.y, floorAt(bot.x, bot.z, bot.y + 0.01));
+    }
+    assert.ok(distance() <= 1.6);
+  }
+});
+
+test('le bot entre dans le kebab et fait le tour du comptoir', () => {
+  const bot = { ...sol(1, 40), speed: 10, goal: null };
+  for (const [x, z] of [[18, 10], [8, 4]]) { // en salle, puis en cuisine
+    const joueur = { x: KEBAB.x + x, y: 0, z: KEBAB.z + z };
+    const distance = () => Math.hypot(bot.x - joueur.x, bot.z - joueur.z);
+    for (let i = 0; i < 1000 && distance() > 1.6; i++) {
+      moveBot(bot, [joueur], [bot], 0.05);
+      assert.ok(bot.y < 1.5);
     }
     assert.ok(distance() <= 1.6);
   }

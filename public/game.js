@@ -6,6 +6,8 @@ import {
 import { BOT_HP, EYE, ORDER, PLAYER_HP, WEAPONS } from './weapons.js';
 import { HELI, HOME, heliFloor, stepHeli } from './heli.js';
 import { makeHelicopter } from './helicopter.js';
+import { canvasTexture, mergeBoxes, speckle } from './draw.js';
+import { buildKebab } from './kebab.js';
 import { createEffects, createPickups, createSounds, makeBar, makeStain, makeWeapon } from './arsenal.js';
 
 const $ = (id) => document.getElementById(id);
@@ -31,24 +33,6 @@ Object.assign(sun.shadow.camera, { left: -120, right: 120, top: 120, bottom: -12
 sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
 
-function canvasTexture(size, draw, repeatX = 1, repeatY = 1) {
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  draw(c.getContext('2d'), size);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(repeatX, repeatY);
-  t.anisotropy = 8;
-  return t;
-}
-function speckle(g, s, base, n, alpha) {
-  g.fillStyle = base; g.fillRect(0, 0, s, s);
-  for (let i = 0; i < n; i++) {
-    g.fillStyle = `rgba(${Math.random() < .5 ? '0,0,0' : '255,255,255'},${Math.random() * alpha})`;
-    g.fillRect(Math.random() * s, Math.random() * s, 2 + Math.random() * 3, 2 + Math.random() * 3);
-  }
-}
 const groundTex = canvasTexture(256, (g, s) => {
   speckle(g, s, '#6f7a52', 2500, .12);
   g.strokeStyle = 'rgba(0,0,0,.13)'; g.lineWidth = 2; g.strokeRect(0, 0, s, s);
@@ -125,41 +109,11 @@ const padLights = [];
     step: [lambert({ color: 0x8b857b }), lambert({ color: 0xb3ada1 }), cream],
   };
 
-  // Regroupe toutes les boîtes d'un type en un seul objet, texture à l'échelle du monde.
-  function merge(boxes, materials) {
-    const geo = new THREE.BufferGeometry(), pos = [], nor = [], uv = [];
-    const face = (n, pts) => {
-      for (const i of [0, 1, 2, 0, 2, 3]) {
-        const [x, y, z] = pts[i];
-        pos.push(x, y, z); nor.push(...n);
-        uv.push(...(n[1] ? [x, z] : n[0] ? [z, y] : [x, y]));
-      }
-    };
-    const sides = ({ x0, x1, y0, y1, z0, z1 }) => {
-      face([1, 0, 0], [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]]);
-      face([-1, 0, 0], [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]]);
-      face([0, 0, 1], [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]);
-      face([0, 0, -1], [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]]);
-    };
-    const top = ({ x0, x1, y1, z0, z1 }) => face([0, 1, 0], [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]]);
-    const bottom = ({ x0, x1, y0, z0, z1 }) => face([0, -1, 0], [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]);
-    [sides, top, bottom].forEach((draw, i) => {
-      const start = pos.length / 3;
-      boxes.forEach(draw);
-      geo.addGroup(start, pos.length / 3 - start, i);
-    });
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    const mesh = new THREE.Mesh(geo, materials);
-    mesh.castShadow = mesh.receiveShadow = true;
-    scene.add(mesh);
-  }
-  for (const kind of new Set(BOXES.map((b) => b.kind))) merge(BOXES.filter((b) => b.kind === kind), looks[kind]);
+  for (const kind of Object.keys(looks).filter((k) => k !== 'step')) mergeBoxes(scene, BOXES.filter((b) => b.kind === kind), looks[kind]);
 
   // Marches : on glisse sur une pente, mais on voit un escalier.
   const STEPS = 16;
-  merge(RAMPS.flatMap((r) => Array.from({ length: STEPS }, (_, i) => {
+  mergeBoxes(scene, RAMPS.flatMap((r) => Array.from({ length: STEPS }, (_, i) => {
     const w = (r.x1 - r.x0) / STEPS, n = r.dir > 0 ? i : STEPS - 1 - i;
     return { x0: r.x0 + n * w, x1: r.x0 + (n + 1) * w, y0: r.y0, y1: r.y0 + ((r.y1 - r.y0) * (i + .5)) / STEPS, z0: r.z0, z1: r.z1 };
   })), looks.step);
@@ -226,6 +180,7 @@ const padLights = [];
     scene.add(ring);
   }
 }
+const kebab = buildKebab(scene);
 sun.shadow.autoUpdate = false; // la map ne bouge pas
 sun.shadow.needsUpdate = true;
 
@@ -1080,6 +1035,7 @@ renderer.setAnimationLoop((now) => {
     nearest = Math.min(nearest, Math.hypot(p.x - me.x, (b.ty - me.y) * 2, p.z - me.z));
   }
   for (const mesh of grenades.values()) mesh.position.lerp(mesh.userData.to, 1 - Math.exp(-25 * dt));
+  kebab.update(now);
   updateHeli(now, dt, k);
   pickups.update(now);
   const glow = 0.35 + 0.65 * Math.max(0, Math.sin(now / 350));

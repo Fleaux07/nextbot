@@ -24,7 +24,7 @@ visiteur (un onglet ouvert sur le menu compte), et à chaque démarrage du serve
 ## Modifier la map
 
 Elle est dessinée en texte dans `public/map.js` : `#` mur, `c` caisse, `.` sol,
-`B` mur de l'immeuble, `i` intérieur de l'immeuble (et ses portes), `s` escalier.
+`B` mur de l'immeuble, `i` intérieur de l'immeuble (et ses portes), `s` escalier, `K` kebab (son plan est dans `public/kebab-plan.js`).
 La grille ne décrit que le rez-de-chaussée : les étages, les escaliers et l'héliport sont construits plus bas dans le même fichier.
 Garde des lignes de même longueur, un contour de murs, et aucune zone fermée.
 

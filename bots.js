@@ -10,7 +10,7 @@ const THINK = 0.25; // secondes entre deux recherches de chemin (c'est le calcul
 const stepFrom = (y) => (y < 0.2 ? 1.5 : 0.6);
 
 const openCells = [];
-for (let z = 0; z < ROWS; z++) for (let x = 0; x < COLS; x++) if (!isWall(x, z) && cellAt(x, z) !== 's') openCells.push([x, z]);
+for (let z = 0; z < ROWS; z++) for (let x = 0; x < COLS; x++) if (!isWall(x, z) && !'sK'.includes(cellAt(x, z))) openCells.push([x, z]);
 
 // Vrai si un bot peut aller tout droit de a vers b : ni mur, ni vide, et b au même niveau à l'arrivée.
 export function clearLine(a, b, r = RADIUS) {
