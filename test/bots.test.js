@@ -90,3 +90,53 @@ test('le sniper est toujours largué sur une case à ciel ouvert', () => {
     assert.equal(obstructed(x, z, 0, 60), false);
   }
 });
+
+test('deux bots qui se chevauchent : l’un grimpe sur l’autre, bondit et attrape un joueur perché', () => {
+  // Joueur debout sur un mur de 6 mètres, hors de portée d'un bot seul.
+  const proie = { x: caseCentre(6), y: 6, z: caseCentre(2) };
+  assert.equal(floorAt(proie.x, proie.z, 9), 6);
+  const bots = [0, 1].map((i) => ({ x: caseCentre(6) + i, y: 0, z: caseCentre(1), speed: 9, goal: null }));
+  let haut = 0, pris = false;
+  for (let i = 0; i < 200 && !pris; i++) for (const b of bots) {
+    moveBot(b, [proie], bots, 0.05);
+    haut = Math.max(haut, b.y);
+    pris ||= Math.hypot(b.x - proie.x, b.z - proie.z) < 1.6 && Math.abs(b.y - proie.y) < 1;
+  }
+  assert.ok(haut > 6);
+  assert.ok(pris);
+});
+
+test('les bots qui se font la courte échelle ne finissent jamais dans un mur', () => {
+  const bots = Array.from({ length: 5 }, () => ({ ...sol(1, 1), speed: 11, goal: null }));
+  let sauts = 0;
+  for (let i = 0; i < 4000; i++) {
+    const proie = [sol(40, 40), sol(1, 20), sol(27, 27), sol(40, 8)][Math.floor(i / 1000)];
+    for (const b of bots) {
+      const avant = b.hop;
+      moveBot(b, [proie], bots, 0.05);
+      if (b.hop && !avant) sauts++;
+      assert.equal(obstructed(b.x, b.z, b.y + 1.5, b.y + 2.9) && !b.hop, false);
+      assert.ok(Number.isFinite(b.x + b.y + b.z) && b.y >= 0 && b.y < 40);
+    }
+  }
+  assert.ok(sauts > 5);
+  assert.ok(bots.some((b) => Math.hypot(b.x - sol(40, 8).x, b.z - sol(40, 8).z) < 4));
+});
+
+test('deux bots réunis bondissent tous les deux sur un hélico proche, quelle que soit sa hauteur', () => {
+  const essai = (pilote, vitesse = 0) => {
+    const bots = [0, 1].map((i) => ({ x: caseCentre(8) + i, y: 0, z: caseCentre(8), speed: 9, goal: null })), pris = new Set();
+    for (let i = 0; i < 100; i++) {
+      pilote.x += vitesse * 0.05;
+      for (const b of bots) {
+        moveBot(b, [pilote], bots, 0.05);
+        if (Math.hypot(b.x - pilote.x, b.z - pilote.z) < 2.6 && Math.abs(b.y - pilote.y) < 3) pris.add(b);
+      }
+    }
+    return { pris: pris.size, bots };
+  };
+  const pilote = (x, y) => ({ x: caseCentre(8) + x, y, z: caseCentre(8), alive: true, flying: true });
+  for (const y of [8, 20, 38]) assert.equal(essai(pilote(6, y)).pris, 2);
+  assert.ok(essai(pilote(-2, 38), 10).pris > 0); // même s'il avance
+  assert.equal(essai({ ...pilote(6, 20), flying: false }).pris, 0); // un joueur à pied en l'air n'est pas visé
+});

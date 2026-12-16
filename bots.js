@@ -175,6 +175,77 @@ export function dropSpot() {
   return { x: center(cx), z: center(cz) };
 }
 
+// ---------- Courte échelle : un bot grimpe sur celui qu'il chevauche, puis bondit vers sa cible ----------
+// near : écart qui déclenche ; climb, stand : secondes pour grimper puis prendre appui ; rest : secondes avant de recommencer.
+const HOP = { near: 2.2, climb: 0.3, stand: 0.4, rest: 5, reach: 14, gravity: 22, speed: 18,
+  air: 16, chase: 26 }; // hélico : distance au sol qui déclenche le bond, vitesse pour le suivre en l'air
+const tall = (b) => (b.target ? 3 : 4); // l'amongus est un peu plus petit
+
+function tryClimb(bot, others) {
+  if (bot.rest > 0 || others.some((o) => o.hop?.base === bot)) return;
+  const base = others.find((o) => o !== bot && !o.hop && Math.abs(o.y - bot.y) < 1 && Math.hypot(o.x - bot.x, o.z - bot.z) < HOP.near
+    && !others.some((r) => r.hop?.base === o) && !obstructed(o.x, o.z, o.y + 1.5, o.y + tall(o) + HEAD));
+  if (base) bot.hop = { base, t: 0, from: { x: bot.x, y: bot.y, z: bot.z } };
+}
+
+function leap(bot, target) {
+  const { pilot } = target;
+  if (pilot && Math.hypot(pilot.x - bot.x, pilot.z - bot.z) < HOP.air) {
+    bot.hop = { pilot, to: pilot, vy: 1, left: 1 }; // l'élan est calculé à chaque pas, voir stepHop
+    return;
+  }
+  const dx = target.x - bot.x, dz = target.z - bot.z, k = Math.min(1, HOP.reach / (Math.hypot(dx, dz) || 1));
+  const to = { x: bot.x + dx * k, z: bot.z + dz * k };
+  to.y = k === 1 ? target.y : floorAt(to.x, to.z, bot.y);
+  const top = Math.max(bot.y, to.y) + 2; // sommet du saut
+  const vy = Math.sqrt(2 * HOP.gravity * (top - bot.y));
+  bot.hop = { to, vy, left: vy / HOP.gravity + Math.sqrt((2 * (top - to.y)) / HOP.gravity) };
+}
+
+function stepHop(bot, target, others, dt) {
+  const h = bot.hop;
+  if (h.base) {
+    h.t += dt;
+    if (h.t > HOP.climb + HOP.stand || !others.includes(h.base)) {
+      leap(bot, target);
+      if (bot.hop.pilot && others.includes(h.base) && !h.base.hop) leap(h.base, target); // l'autre le suit vers l'hélico
+      return;
+    }
+    const k = Math.min(1, h.t / HOP.climb);
+    bot.x = h.from.x + (h.base.x - h.from.x) * k;
+    bot.z = h.from.z + (h.base.z - h.from.z) * k;
+    bot.y = h.from.y + (h.base.y + tall(h.base) - h.from.y) * Math.sqrt(k);
+    return;
+  }
+  // En l'air : il longe un mur tant qu'il n'est pas assez haut pour passer au-dessus.
+  h.left = Math.max(0.05, h.left - dt);
+  if (h.pilot) {
+    const p = h.pilot;
+    if (!p.alive || !p.flying || (h.vy < 0 && bot.y < p.y - 3)) { h.pilot = null; h.to = { x: bot.x, z: bot.z }; } // raté : il retombe
+    else {
+      h.to = p;
+      // Toujours assez d'élan pour dépasser l'hélico, quelle que soit sa hauteur.
+      if (h.vy > 0) h.vy = Math.max(h.vy, Math.sqrt(2 * HOP.gravity * Math.max(0, p.y + 1.5 - bot.y)));
+      h.left = Math.max(0.05, h.vy / HOP.gravity);
+    }
+  }
+  const dx = h.to.x - bot.x, dz = h.to.z - bot.z, len = Math.hypot(dx, dz), step = Math.min(len, (h.pilot ? HOP.chase : HOP.speed) * dt, (len / h.left) * dt);
+  if (len > 0.01) {
+    const x = Math.max(CELL, Math.min(SIZE_X - CELL, bot.x + (dx / len) * step)), z = Math.max(CELL, Math.min(SIZE_Z - CELL, bot.z + (dz / len) * step));
+    if (!obstructed(x, bot.z, bot.y + 0.3, bot.y + HEAD)) bot.x = x;
+    if (!obstructed(bot.x, z, bot.y + 0.3, bot.y + HEAD)) bot.z = z;
+  }
+  const floor = floorAt(bot.x, bot.z, bot.y + 0.3);
+  h.vy -= HOP.gravity * dt;
+  if (h.vy > 0 && obstructed(bot.x, bot.z, bot.y + 0.3, bot.y + HEAD + h.vy * dt)) h.vy = 0; // plafond
+  bot.y += h.vy * dt;
+  if (h.vy > 0 || bot.y > floor) return;
+  bot.y = floor;
+  bot.hop = null;
+  bot.rest = HOP.rest;
+  bot.wait = 0;
+}
+
 export function moveBot(bot, players, others, dt) {
   let target = null, bestD = Infinity;
   for (const p of players) {
@@ -184,11 +255,15 @@ export function moveBot(bot, players, others, dt) {
   if (target) {
     bot.goal = null;
     // Un joueur en l'air est attendu là où il va retomber.
-    target = { x: target.x, y: floorAt(target.x, target.z, target.y + 0.1), z: target.z };
+    target = { x: target.x, y: floorAt(target.x, target.z, target.y + 0.1), z: target.z, pilot: target.flying ? target : null };
   } else {
     if (!bot.goal || Math.hypot(bot.goal.x - bot.x, bot.goal.z - bot.z) < 1) bot.goal = farSpawn([]);
     target = bot.goal;
   }
+
+  bot.rest = Math.max(0, (bot.rest ?? 0) - dt);
+  if (!bot.hop) tryClimb(bot, others);
+  if (bot.hop) return stepHop(bot, target, others, dt);
 
   let aim = target;
   bot.wait = (bot.wait ?? 0) - dt;
@@ -221,7 +296,7 @@ export function moveBot(bot, players, others, dt) {
 
   // Évite que les bots se superposent.
   for (const o of others) {
-    if (o === bot || Math.abs(o.y - bot.y) > 3) continue;
+    if (o === bot || o.hop || Math.abs(o.y - bot.y) > 3) continue;
     const ex = bot.x - o.x, ez = bot.z - o.z;
     const d = Math.hypot(ex, ez);
     if (d >= 2.5) continue;
@@ -232,5 +307,6 @@ export function moveBot(bot, players, others, dt) {
   }
   bot.x = Math.max(CELL, Math.min(SIZE_X - CELL, bot.x));
   bot.z = Math.max(CELL, Math.min(SIZE_Z - CELL, bot.z));
-  bot.y = floorAt(bot.x, bot.z, bot.y + 1.5);
+  const floor = floorAt(bot.x, bot.z, bot.y + 1.5);
+  bot.y = bot.y - floor > 1.6 ? Math.max(floor, bot.y - 20 * dt) : floor; // il tombe s'il quitte le haut d'un mur
 }

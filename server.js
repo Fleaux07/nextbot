@@ -379,7 +379,7 @@ function moveCar(car, m) {
 // ---------- Amongus ----------
 // Un joueur en vie depuis 100 secondes en reçoit un, dans une explosion (sans dégâts).
 function landHunter(b) {
-  Object.assign(b, nearSpawn(b.target), { hp: BOT_HP, deadUntil: 0, goal: null, wait: 0 });
+  Object.assign(b, nearSpawn(b.target), { hp: BOT_HP, deadUntil: 0, goal: null, wait: 0, hop: null });
   broadcast({ type: 'boom', x: round(b.x), y: round(b.y + 1), z: round(b.z) });
   send(b.target.ws, { type: 'hunted' });
 }
@@ -395,7 +395,7 @@ function updateHunters(dt, now) {
   }
   for (const b of hunters) {
     if (b.deadUntil) { if (now > b.deadUntil) landHunter(b); continue; }
-    moveBot(b, canCatch(b.target, now) ? [b.target] : [], hunters.filter((o) => !o.deadUntil), dt);
+    moveBot(b, canCatch(b.target, now) ? [b.target] : [], [...bots, ...hunters].filter((o) => !o.deadUntil), dt);
   }
 }
 
@@ -453,6 +453,7 @@ function raise(now) {
   if (!razed || now < raiseAt) return;
   raiseBuildings();
   if (heli.deadUntil) heli.deadUntil = Math.max(heli.deadUntil, now + 6000); // il attend que son toit soit remonté
+  for (const b of [...bots, ...hunters]) b.hop = null;
   for (const o of [...players.values(), ...bots, ...hunters, ...cars, ...drops, heli]) if (o !== heli || !heli.deadUntil) evict(o);
   broadcast(wallsMsg());
 }
@@ -840,12 +841,14 @@ function simulate(now, dt) {
   rebuildWalls(now);
   for (const b of bots) {
     if (b.deadUntil && now > b.deadUntil) {
-      Object.assign(b, farSpawn([...players.values()]), { hp: BOT_HP, deadUntil: 0, goal: null, wait: 0 });
+      Object.assign(b, farSpawn([...players.values()]), { hp: BOT_HP, deadUntil: 0, goal: null, wait: 0, hop: null });
     }
   }
+  for (const p of players.values()) p.flying = heli.pilot === p; // les bots peuvent bondir jusqu'à l'hélico
   const prey = [...players.values()].filter((p) => canCatch(p, now));
   const living = bots.filter((b) => !b.deadUntil);
-  for (const b of living) moveBot(b, prey, living, dt);
+  const pack = [...living, ...hunters.filter((b) => !b.deadUntil)]; // nextbots et amongus se font la courte échelle
+  for (const b of living) moveBot(b, prey, pack, dt);
   updateHunters(dt, now);
   updatePlane(dt, now);
   updateGrenades(dt, now);
