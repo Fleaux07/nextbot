@@ -1,20 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clearLine, moveBot } from '../bots.js';
-import { GRID, center, isWall, toCell } from '../public/map.js';
+import { clearLine, moveBot, nodes } from '../bots.js';
+import { FLOORS, GRID, HELIPAD, center, floorAt, isWall, toCell } from '../public/map.js';
+
+const sol = (cx, cz) => ({ x: center(cx), y: 0, z: center(cz) });
 
 test('toutes les lignes de la map ont la même longueur', () => {
   assert.equal(new Set(GRID.map((ligne) => ligne.length)).size, 1);
 });
 
 test('un mur bloque la ligne droite', () => {
-  assert.equal(clearLine(center(1), center(1), center(5), center(1)), true);
-  assert.equal(clearLine(center(1), center(2), center(7), center(2)), false);
+  assert.equal(clearLine(sol(1, 1), sol(5, 1)), true);
+  assert.equal(clearLine(sol(1, 2), sol(7, 2)), false);
 });
 
 test('le bot rejoint le joueur sans traverser de mur', () => {
-  const bot = { x: center(1), z: center(1), speed: 10, goal: null };
-  const joueur = { x: center(22), z: center(22) };
+  const bot = { ...sol(1, 1), speed: 10, goal: null };
+  const joueur = sol(22, 22);
   const distance = () => Math.hypot(bot.x - joueur.x, bot.z - joueur.z);
 
   for (let i = 0; i < 1000 && distance() > 1.6; i++) {
@@ -25,19 +27,32 @@ test('le bot rejoint le joueur sans traverser de mur', () => {
 });
 
 test('toutes les cases libres de la map sont reliées', () => {
-  const vues = new Set(['1,1']), file = [[1, 1]];
-  for (const [x, z] of file)
-    for (const [a, c] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const cle = `${x + a},${z + c}`;
-      if (!isWall(x + a, z + c) && !vues.has(cle)) { vues.add(cle); file.push([x + a, z + c]); }
-    }
+  const vues = new Set(nodes.filter((n) => n.y < 5).map((n) => `${toCell(n.x)},${toCell(n.z)}`));
   const libres = GRID.flatMap((ligne, z) => [...ligne].filter((_, x) => !isWall(x, z))).length;
   assert.equal(vues.size, libres);
 });
 
+test('chaque étage et le toit sont accessibles', () => {
+  for (const y of FLOORS) assert.ok(nodes.filter((n) => Math.abs(n.y - y) < 0.4).length > 40, `étage à ${y}`);
+});
+
+test('le bot monte sur l’héliport, puis redescend, sans sauter dans le vide', () => {
+  const bot = { ...sol(1, 1), speed: 10, goal: null };
+  for (const joueur of [{ x: HELIPAD.x, y: HELIPAD.y, z: HELIPAD.z }, sol(28, 28)]) {
+    const distance = () => Math.hypot(bot.x - joueur.x, 3 * (bot.y - joueur.y), bot.z - joueur.z);
+    for (let i = 0; i < 2000 && distance() > 1.6; i++) {
+      const avant = bot.y;
+      moveBot(bot, [joueur], [bot], 0.05);
+      assert.ok(Math.abs(bot.y - avant) < 1.5);
+      assert.equal(bot.y, floorAt(bot.x, bot.z, bot.y + 0.01));
+    }
+    assert.ok(distance() <= 1.6);
+  }
+});
+
 test('le bot entre dans l’immeuble pour attraper un joueur', () => {
-  const bot = { x: center(1), z: center(28), speed: 10, goal: null };
-  const joueur = { x: center(18), z: center(12) };
+  const bot = { ...sol(1, 28), speed: 10, goal: null };
+  const joueur = sol(18, 12);
   const distance = () => Math.hypot(bot.x - joueur.x, bot.z - joueur.z);
   for (let i = 0; i < 1000 && distance() > 1.6; i++) moveBot(bot, [joueur], [bot], 0.05);
   assert.ok(distance() <= 1.6);

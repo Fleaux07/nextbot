@@ -183,7 +183,7 @@ export function createSounds(listener, scene) {
   };
   const buffers = {
     pistol: noise(.25, 22, .6, 160, .6), rifle: noise(.18, 30, .7, 130, .5), shotgun: noise(.5, 10, .4, 90, .8),
-    launcher: noise(.3, 14, .12, 110, .8), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), empty: beep(140, 120),
+    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), empty: beep(140, 120),
   };
   // Sons enregistrés (assets/sound) ; les sons synthétisés servent de secours.
   const gains = { pistol: 0.6, rifle: 0.55, shotgun: 0.7, boom: 0.6 };
@@ -224,7 +224,31 @@ export function createSounds(listener, scene) {
   const LOOP_START = 0.031, LOOP_END = 1.062, TAIL = 1.904; // secondes dans ak47.mp3
   const bursts = new Map(); // id du tireur -> rafale en cours
 
+  // Battement des pales, en boucle.
+  const chop = () => {
+    const n = ctx.sampleRate, buf = ctx.createBuffer(1, n, n), d = buf.getChannelData(0);
+    let low = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / n, beat = (t * 12) % 1;
+      low += (Math.random() * 2 - 1 - low) * .09;
+      d[i] = Math.tanh((low * 3 + Math.sin(2 * Math.PI * 48 * t)) * Math.exp(-beat * 4) * 1.4 + Math.sin(2 * Math.PI * 190 * t) * .05) * .7;
+    }
+    return buf;
+  };
+
   return {
+    rotor(parent) {
+      const a = new THREE.PositionalAudio(listener);
+      a.setBuffer(chop());
+      a.setLoop(true);
+      a.setDistanceModel('linear');
+      a.setRefDistance(8);
+      a.setMaxDistance(80);
+      a.setVolume(0);
+      parent.add(a);
+      a.play();
+      return a;
+    },
     here: (name) => { play(name, null); },
     at: (name, pos) => { play(name, pos); },
     // À appeler à chaque balle ; la rafale s'arrête seule quand les balles cessent.

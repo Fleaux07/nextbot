@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blastDamage, castShot, createGrenade, createTomato, direction, stepGrenade, stepTomato } from '../combat.js';
-import { BUILDING_H, CEILING, center, heightAt, isWall, solid, toCell } from '../public/map.js';
+import { CEILING, FLOORS, center, heightAt, isWall, solid, toCell } from '../public/map.js';
 import { PICKUPS, SPOTS, WEAPONS } from '../public/weapons.js';
 
 const cible = (cx, cz) => ({ x: center(cx), y: 0, z: center(cz), r: 0.5, h: 1.8 });
@@ -64,10 +64,15 @@ test('une explosion blesse selon la distance, pas à travers un mur', () => {
 
 test('dans l’immeuble, le plafond arrête les balles', () => {
   assert.equal(solid(center(14), 2, center(14)), false);
-  assert.equal(solid(center(14), CEILING + 1, center(14)), true);
+  assert.equal(solid(center(14), CEILING + 0.1, center(14)), true);
   const { end } = castShot(oeil(14, 14), direction(0, Math.PI / 2 - 0.01), []);
   assert.ok(end.y > CEILING - 0.2 && end.y < CEILING + 0.2);
-  assert.ok(CEILING < BUILDING_H);
+});
+
+test('dans les étages, on tire par les fenêtres mais pas à travers la façade', () => {
+  const tir = (x) => castShot({ x, y: FLOORS[2] + 2, z: 46 }, direction(0, 0), []).end.z;
+  assert.ok(tir(center(17)) < 40);
+  assert.ok(tir(center(17) + 1.6) > 44);
 });
 
 // Le tueur est en (5,1) et regarde vers l'ouest, donc vers le lanceur placé en (4,1).

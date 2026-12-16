@@ -1,58 +1,95 @@
-// Déplacement des nextbots : recherche de chemin sur la grille + ligne de vue.
-import { CELL, COLS, ROWS, SIZE_X, SIZE_Z, center, isWall, toCell } from './public/map.js';
+// Déplacement des nextbots : recherche de chemin (étages compris) + ligne de vue.
+import { CELL, COLS, ROWS, SIZE_X, SIZE_Z, cellAt, center, floorAt, isWall, obstructed, spans } from './public/map.js';
 
 const RADIUS = 1;
-const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const HEAD = 3; // hauteur libre nécessaire
+const LOOK_AHEAD = 10; // cases du chemin examinées pour couper au plus court
+const THINK = 0.25; // secondes entre deux recherches de chemin (c'est le calcul le plus lourd)
+
+// Un bot franchit une caisse posée au sol, mais pas un garde-corps dans les étages.
+const stepFrom = (y) => (y < 0.2 ? 1.5 : 0.6);
 
 const openCells = [];
-for (let z = 0; z < ROWS; z++) for (let x = 0; x < COLS; x++) if (!isWall(x, z)) openCells.push([x, z]);
+for (let z = 0; z < ROWS; z++) for (let x = 0; x < COLS; x++) if (!isWall(x, z) && cellAt(x, z) !== 's') openCells.push([x, z]);
 
-const free = (x, z) => !isWall(toCell(x), toCell(z));
-
-// Vrai si un bot peut aller tout droit de a vers b sans toucher un mur.
-export function clearLine(ax, az, bx, bz, r = RADIUS) {
-  const dx = bx - ax, dz = bz - az;
+// Vrai si un bot peut aller tout droit de a vers b : ni mur, ni vide, et b au même niveau à l'arrivée.
+export function clearLine(a, b, r = RADIUS) {
+  const dx = b.x - a.x, dz = b.z - a.z;
   const len = Math.hypot(dx, dz);
-  if (len < 0.01) return true;
-  const ox = (-dz / len) * r, oz = (dx / len) * r;
-  const n = Math.ceil(len / 0.4);
-  for (let i = 0; i <= n; i++) {
-    const x = ax + (dx * i) / n, z = az + (dz * i) / n;
-    if (!free(x, z) || !free(x + ox, z + oz) || !free(x - ox, z - oz)) return false;
+  let y = a.y;
+  if (len > 0.01) {
+    const ox = (-dz / len) * r, oz = (dx / len) * r;
+    const n = Math.ceil(len / 0.4);
+    for (let i = 0; i <= n; i++) {
+      const x = a.x + (dx * i) / n, z = a.z + (dz * i) / n;
+      const next = floorAt(x, z, y + stepFrom(y));
+      if (y - next > stepFrom(next)) return false;
+      const low = y + stepFrom(y), high = next + HEAD;
+      if (obstructed(x, z, low, high) || obstructed(x + ox, z + oz, low, high) || obstructed(x - ox, z - oz, low, high)) return false;
+      y = next;
+    }
   }
-  return true;
+  return Math.abs(y - b.y) < 1;
 }
 
-// Plus court chemin (liste de cellules), ou null.
-function findPath(sx, sz, tx, tz) {
-  const key = (x, z) => z * COLS + x;
-  const prev = new Map([[key(sx, sz), null]]);
-  const queue = [[sx, sz]];
-  for (let i = 0; i < queue.length; i++) {
-    const cur = queue[i];
-    if (cur[0] === tx && cur[1] === tz) {
-      const path = [];
-      for (let c = cur; c; c = prev.get(key(c[0], c[1]))) path.push(c);
+// ---------- Graphe : une case par étage, reliée à ses voisines ----------
+export const nodes = []; // { x, y, z, links }
+{
+  const at = new Map(), all = [];
+  for (let cz = 0; cz < ROWS; cz++) for (let cx = 0; cx < COLS; cx++) {
+    if (cellAt(cx, cz) === '#') continue;
+    const x = center(cx), z = center(cz);
+    const list = [...new Set([0, ...spans(x, z).map(([, hi]) => hi)])]
+      .filter((y) => !obstructed(x, z, y + 0.01, y + HEAD))
+      .map((y) => ({ x, y, z, links: [] }));
+    at.set(cz * COLS + cx, list);
+    all.push(...list);
+  }
+  for (const n of all) {
+    const cx = Math.floor(n.x / CELL), cz = Math.floor(n.z / CELL);
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
+      for (const o of at.get((cz + dz) * COLS + cx + dx) ?? []) if (clearLine(n, o)) n.links.push(o);
+  }
+  // On ne garde que ce qui est accessible depuis le coin de la map.
+  const seen = new Set([all[0]]);
+  for (const n of seen) for (const o of n.links) seen.add(o);
+  nodes.push(...seen);
+  nodes.forEach((n, i) => { n.i = i; });
+}
+
+function nearestNode(p) {
+  let best = null, bestD = Infinity;
+  for (const n of nodes) {
+    const d = Math.hypot(n.x - p.x, n.z - p.z) + 3 * Math.abs(n.y - p.y);
+    if (d < bestD) { bestD = d; best = n; }
+  }
+  return best;
+}
+
+// Plus court chemin, départ et arrivée compris, ou null.
+function findPath(from, to) {
+  const prev = new Array(nodes.length);
+  prev[from.i] = from;
+  const queue = [from];
+  for (const cur of queue) {
+    if (cur === to) {
+      const path = [cur];
+      for (let n = cur; n !== from;) path.push(n = prev[n.i]);
       return path.reverse();
     }
-    for (const [dx, dz] of DIRS) {
-      const x = cur[0] + dx, z = cur[1] + dz;
-      if (isWall(x, z) || prev.has(key(x, z))) continue;
-      prev.set(key(x, z), cur);
-      queue.push([x, z]);
-    }
+    for (const o of cur.links) if (!prev[o.i]) { prev[o.i] = cur; queue.push(o); }
   }
   return null;
 }
 
-// Une case libre tirée au hasard, la plus éloignée possible des points donnés.
+// Une case libre au rez-de-chaussée, tirée au hasard, la plus éloignée possible des points donnés.
 export function farSpawn(avoid) {
   let best = null, bestD = -1;
   for (let i = 0; i < 25; i++) {
     const [cx, cz] = openCells[Math.floor(Math.random() * openCells.length)];
     const x = center(cx), z = center(cz);
     const d = Math.min(1e6, ...avoid.map((p) => Math.hypot(p.x - x, p.z - z)));
-    if (d > bestD) { bestD = d; best = { x, z }; }
+    if (d > bestD) { bestD = d; best = { x, y: floorAt(x, z, 2), z }; }
   }
   return best;
 }
@@ -60,28 +97,36 @@ export function farSpawn(avoid) {
 export function moveBot(bot, players, others, dt) {
   let target = null, bestD = Infinity;
   for (const p of players) {
-    const d = Math.hypot(p.x - bot.x, p.z - bot.z);
+    const d = Math.hypot(p.x - bot.x, p.z - bot.z) + 4 * Math.abs(p.y - bot.y);
     if (d < bestD) { bestD = d; target = p; }
   }
   if (target) {
     bot.goal = null;
+    // Un joueur en l'air est attendu là où il va retomber.
+    target = { x: target.x, y: floorAt(target.x, target.z, target.y + 0.1), z: target.z };
   } else {
     if (!bot.goal || Math.hypot(bot.goal.x - bot.x, bot.goal.z - bot.z) < 1) bot.goal = farSpawn([]);
     target = bot.goal;
   }
 
   let aim = target;
-  if (!clearLine(bot.x, bot.z, target.x, target.z)) {
-    const cx = toCell(bot.x), cz = toCell(bot.z);
-    const path = findPath(cx, cz, toCell(target.x), toCell(target.z));
-    aim = { x: center(cx), z: center(cz) };
-    // On vise la case la plus avancée du chemin atteignable en ligne droite.
-    for (let i = path ? path.length - 1 : 0; i > 0; i--) {
-      const x = center(path[i][0]), z = center(path[i][1]);
-      if (clearLine(bot.x, bot.z, x, z)) { aim = { x, z }; break; }
+  bot.wait = (bot.wait ?? 0) - dt;
+  if (clearLine(bot, target)) {
+    bot.wait = 0;
+  } else if (bot.wait > 0 && Math.hypot(bot.aim.x - bot.x, bot.aim.z - bot.z) > 0.3) {
+    aim = bot.aim;
+  } else {
+    const start = nearestNode(bot);
+    const path = findPath(start, nearestNode(target));
+    aim = start;
+    // On vise le point le plus avancé du chemin atteignable en ligne droite.
+    for (let i = path ? Math.min(path.length - 1, LOOK_AHEAD) : 0; i > 0; i--) {
+      if (clearLine(bot, path[i])) { aim = path[i]; break; }
     }
     // Cible collée à un mur dans la même case : on fonce dessus.
     if (path?.length === 1) aim = target;
+    bot.aim = aim;
+    bot.wait = THINK;
   }
 
   const dx = aim.x - bot.x, dz = aim.z - bot.z;
@@ -94,15 +139,16 @@ export function moveBot(bot, players, others, dt) {
 
   // Évite que les bots se superposent.
   for (const o of others) {
-    if (o === bot) continue;
+    if (o === bot || Math.abs(o.y - bot.y) > 3) continue;
     const ex = bot.x - o.x, ez = bot.z - o.z;
     const d = Math.hypot(ex, ez);
     if (d >= 2.5) continue;
     const a = d > 0.01 ? Math.atan2(ez, ex) : Math.random() * Math.PI * 2;
     const push = (2.5 - d) * dt * 2;
-    const nx = bot.x + Math.cos(a) * push, nz = bot.z + Math.sin(a) * push;
-    if (clearLine(bot.x, bot.z, nx, nz)) { bot.x = nx; bot.z = nz; }
+    const to = { x: bot.x + Math.cos(a) * push, y: bot.y, z: bot.z + Math.sin(a) * push };
+    if (clearLine(bot, to)) { bot.x = to.x; bot.z = to.z; }
   }
   bot.x = Math.max(CELL, Math.min(SIZE_X - CELL, bot.x));
   bot.z = Math.max(CELL, Math.min(SIZE_Z - CELL, bot.z));
+  bot.y = floorAt(bot.x, bot.z, bot.y + 1.5);
 }

@@ -7,7 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='48' fill='%23ffd21f'/><circle cx='33' cy='40' r='9'/><circle cx='67' cy='40' r='9'/><ellipse cx='50' cy='70' rx='18' ry='16'/></svg>">
 <link rel="stylesheet" href="style.css">
 <script src="/vendor/omggif.js" defer></script>
-<script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js" } }</script>
+<script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/addons/" } }</script>
 </head>
 <body>
 <canvas id="view"></canvas>
@@ -23,12 +23,14 @@
     <b id="revengeText"></b>
     <span>Clique pour lui lancer des tomates, vise les yeux ! Retour dans <span id="revengeTime"></span> s</span>
   </div>
+  <div id="prompt" hidden></div>
   <div id="cross"></div>
   <div id="hitmark"></div>
   <div id="ammo" hidden><b id="ammoCount"></b><span id="ammoName"></span></div>
   <div id="bars">
     <div id="health" role="img" aria-label="Vie"><i></i><span id="hp">100</span></div>
     <div id="stamina"><i></i></div>
+    <div id="heliHp" role="img" aria-label="État de l’hélicoptère" hidden><i></i><span></span></div>
   </div>
 </div>
 
@@ -54,6 +56,7 @@
       <div><dt>Medkits</dt><dd>cercle vert, soigne si tu es blessé</dd></div>
       <div><dt>Clic gauche</dt><dd>tirer</dd></div>
       <div><dt>1 à 4</dt><dd>changer d’arme (ou molette)</dd></div>
+      <div><dt>E</dt><dd>piloter l’hélico, sur le toit de l’immeuble</dd></div>
       <div><dt>Échap</dt><dd>menu</dd></div>
     </dl>
     <label for="volume">Volume</label>

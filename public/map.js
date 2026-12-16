@@ -1,11 +1,14 @@
 // Map partagée entre le serveur (bots, tirs) et le client (affichage, collisions).
 // '#' = mur, 'c' = caisse (on peut sauter dessus), '.' = sol
-// 'B' = mur de l'immeuble, 'i' = intérieur de l'immeuble (et ses portes)
+// 'B' = mur de l'immeuble, 'i' = intérieur de l'immeuble (et ses portes), 's' = escalier
+// La grille décrit le rez-de-chaussée ; les étages de l'immeuble sont construits plus bas.
 export const CELL = 4;
 export const WALL_H = 6;
 export const CRATE_H = 1.4;
-export const BUILDING_H = 23.1;
-export const CEILING = 5.5; // plafond du rez-de-chaussée : au-dessus, l'immeuble est plein
+export const FLOORS = [0, 5.5, 9.9, 14.3, 18.7, 23.1]; // hauteur de chaque étage, le dernier est le toit
+export const BUILDING_H = FLOORS.at(-1);
+const SLAB = 0.3; // épaisseur des planchers
+export const CEILING = FLOORS[1] - SLAB; // plafond du rez-de-chaussée
 
 export const GRID = [
   '##############################',
@@ -20,7 +23,7 @@ export const GRID = [
   '#............................#',
   '#.###..#..............#..###.#',
   '#.#....#..BBBBiiBBBB..#....#.#',
-  '#.#....#..BiiiiiiiiB..#..c.#.#',
+  '#.#....#..BissiiiiiB..#..c.#.#',
   '#.#..c.#..BiiBBiiBiB..#....#.#',
   '#.........iiiBiiiiii.........#',
   '#.........iiiiiiBiii.........#',
@@ -50,19 +53,126 @@ export const center = (c) => (c + 0.5) * CELL;
 export const cellAt = (cx, cz) => GRID[cz]?.[cx] ?? '#';
 export const isWall = (cx, cz) => '#B'.includes(cellAt(cx, cz));
 
-const HEIGHTS = { '#': WALL_H, B: BUILDING_H, c: CRATE_H };
-export const heightAt = (cx, cz) => HEIGHTS[cellAt(cx, cz)] ?? 0;
+const HEIGHTS = { '#': WALL_H, c: CRATE_H };
+export const heightAt = (cx, cz) => HEIGHTS[cellAt(cx, cz)] ?? 0; // hauteur du sol hors immeuble
 
-// Vrai si le point est dans un mur, une caisse ou les étages de l'immeuble.
-export function solid(x, y, z) {
-  const cx = toCell(x), cz = toCell(z);
-  return y < heightAt(cx, cz) || (cellAt(cx, cz) === 'i' && y > CEILING && y < BUILDING_H);
-}
-
-// Emprise de l'immeuble, en unités du monde.
-const built = GRID.flatMap((row, z) => [...row].flatMap((c, x) => ('Bi'.includes(c) ? [[x, z]] : [])));
+// ---------- Immeuble ----------
+// Emprise, en unités du monde.
+const built = GRID.flatMap((row, z) => [...row].flatMap((c, x) => ('Bis'.includes(c) ? [[x, z]] : [])));
 const xs = built.map((b) => b[0]), zs = built.map((b) => b[1]);
 export const BUILDING = {
   x0: Math.min(...xs) * CELL, x1: (Math.max(...xs) + 1) * CELL,
   z0: Math.min(...zs) * CELL, z1: (Math.max(...zs) + 1) * CELL,
 };
+
+// Tout l'immeuble est fait de boîtes et de rampes, utilisées pour l'affichage ET les collisions.
+export const BOXES = []; // { kind, x0, x1, y0, y1, z0, z1 }
+export const RAMPS = []; // escaliers : { x0, x1, z0, z1, y0, y1, dir } (dir = 1 : monte vers +x)
+export const HELIPAD = { x: 66, z: 62, size: 16, y: BUILDING_H + 0.3 };
+{
+  const { x0, x1, z0, z1 } = BUILDING;
+  const box = (kind, ax, bx, ay, by, az, bz) => BOXES.push({ kind, x0: ax, x1: bx, y0: ay, y1: by, z0: az, z1: bz });
+  const roof = FLOORS.length - 1;
+
+  // Rez-de-chaussée : murs de la grille
+  for (const [cx, cz] of built)
+    if (cellAt(cx, cz) === 'B') box('plaster', cx * CELL, (cx + 1) * CELL, 0, CEILING, cz * CELL, (cz + 1) * CELL);
+
+  // Escaliers en zigzag : volées côté nord vers l'est, volées côté sud vers l'ouest
+  const sx0 = 12 * CELL, sx1 = 14 * CELL;
+  const lane = (k) => (12 + (k % 2)) * CELL; // z de la volée qui part de l'étage k
+  for (let k = 0; k < roof; k++)
+    RAMPS.push({ x0: sx0, x1: sx1, z0: lane(k), z1: lane(k) + CELL, y0: FLOORS[k], y1: FLOORS[k + 1], dir: k % 2 ? -1 : 1 });
+
+  for (let k = 1; k <= roof; k++) {
+    const y = FLOORS[k], h0 = lane(k - 1), h1 = h0 + CELL, up = k % 2 === 1; // up : la volée arrive côté est
+    // Plancher, percé là où arrive l'escalier
+    box('slab', x0, x1, y - SLAB, y, z0, h0);
+    box('slab', x0, x1, y - SLAB, y, h1, z1);
+    box('slab', x0, sx0, y - SLAB, y, h0, h1);
+    box('slab', sx1, x1, y - SLAB, y, h0, h1);
+    // Garde-corps autour du trou (sur le toit : abri d'escalier avec une porte)
+    const [kind, e, h] = k === roof ? ['shed', 0.2, 4.2] : ['rail', 0.12, 1];
+    box(kind, sx0 - e, sx1 + e, y, y + h, h0 - e, h0);
+    box(kind, sx0 - e, sx1 + e, y, y + h, h1, h1 + e);
+    if (up) box(kind, sx0 - e, sx0, y, y + h, h0, h1);
+    else box(kind, sx1, sx1 + e, y, y + h, h0, h1);
+    if (k === roof) { box('shed', sx0 - 0.5, sx1 + 0.8, y + h, y + h + 0.25, h0 - 0.5, h1 + 0.5); continue; }
+
+    // Façades : une fenêtre ouverte par case
+    const T = 0.5, top = FLOORS[k + 1] - SLAB;
+    const wall = (from, to, put) => {
+      for (let a = from; a < to; a += CELL) {
+        put(a, a + 1, y, top); put(a + 3, a + 4, y, top);
+        put(a + 1, a + 3, y, y + 1.1); put(a + 1, a + 3, y + 3.3, top);
+      }
+    };
+    for (const z of [z0, z1 - T]) wall(x0, x1, (a, b, ay, by) => box('brick', a, b, ay, by, z, z + T));
+    for (const x of [x0, x1 - T])
+      wall(z0, z1, (a, b, ay, by) => box('brick', x, x + T, ay, by, Math.max(a, z0 + T), Math.min(b, z1 - T)));
+
+    // Cloisons, avec des passages d'une case qui changent à chaque étage
+    const doorsA = up ? [12, 16] : [14, 17], doorB = up ? 14 : 11;
+    for (let cz = z0 / CELL; cz < z1 / CELL; cz++)
+      if (!doorsA.includes(cz)) box('plaster', 63.9, 64.1, y, top, Math.max(cz * CELL, z0 + T), Math.min((cz + 1) * CELL, z1 - T));
+    for (let cx = x0 / CELL; cx < 16; cx++)
+      if (cx !== doorB) box('plaster', Math.max(cx * CELL, x0 + T), Math.min((cx + 1) * CELL, 63.9), y, top, 59.9, 60.1);
+  }
+
+  // Toit : rebord, climatiseurs (trop hauts pour grimper dessus) et héliport
+  const y = BUILDING_H, P = 0.5;
+  box('edge', x0, x1, y, y + 1, z0, z0 + P);
+  box('edge', x0, x1, y, y + 1, z1 - P, z1);
+  box('edge', x0, x0 + P, y, y + 1, z0 + P, z1 - P);
+  box('edge', x1 - P, x1, y, y + 1, z0 + P, z1 - P);
+  for (const z of [60, 67]) box('vent', 45, 48, y, y + 2.8, z, z + 2.4);
+  const { x: px, z: pz, size } = HELIPAD;
+  box('pad', px - size / 2, px + size / 2, y, HELIPAD.y, pz - size / 2, pz + size / 2);
+}
+
+// Boîtes et rampes rangées par case, pour ne pas toutes les tester à chaque fois.
+const byCell = new Map(built.map(([cx, cz]) => {
+  const over = (b) => b.x0 < (cx + 1) * CELL && b.x1 > cx * CELL && b.z0 < (cz + 1) * CELL && b.z1 > cz * CELL;
+  return [cz * COLS + cx, { boxes: BOXES.filter(over), ramps: RAMPS.filter(over) }];
+}));
+
+const NONE = [], WALL = [[0, WALL_H]], CRATE = [[0, CRATE_H]];
+const inside = (b, x, z) => x >= b.x0 && x < b.x1 && z >= b.z0 && z < b.z1;
+
+// Tranches pleines [bas, haut] à la verticale d'un point.
+export function spans(x, z) {
+  const cx = toCell(x), cz = toCell(z), c = cellAt(cx, cz);
+  if (c === '.') return NONE;
+  if (c === '#') return WALL;
+  if (c === 'c') return CRATE;
+  const list = [], { boxes, ramps } = byCell.get(cz * COLS + cx);
+  for (const b of boxes) if (inside(b, x, z)) list.push([b.y0, b.y1]);
+  for (const r of ramps) {
+    if (!inside(r, x, z)) continue;
+    const t = (x - r.x0) / (r.x1 - r.x0);
+    list.push([r.y0, r.y0 + (r.y1 - r.y0) * (r.dir > 0 ? t : 1 - t)]);
+  }
+  return list;
+}
+
+// Vrai si le point est dans un mur, une caisse, un plancher ou un escalier.
+export const solid = (x, y, z) => spans(x, z).some(([lo, hi]) => y >= lo && y < hi);
+
+// Vrai si quelque chose de plein se trouve entre les hauteurs from et to.
+export const obstructed = (x, z, from, to) => spans(x, z).some(([lo, hi]) => hi > from && lo < to);
+
+// Vrai au-dessus d'un endroit où les bots ne peuvent pas aller (murs, abri et climatiseurs du toit) :
+// un joueur ne doit pas pouvoir s'y poser.
+export function perch(x, y, z) {
+  const cx = toCell(x), cz = toCell(z);
+  if (cellAt(cx, cz) === '#') return true;
+  const over = (b) => (b.kind === 'shed' || b.kind === 'vent') && y >= b.y1 - 0.1 && inside(b, x, z);
+  return !!byCell.get(cz * COLS + cx)?.boxes.some(over);
+}
+
+// Sol le plus haut sous le point, sans dépasser max.
+export function floorAt(x, z, max) {
+  let y = 0;
+  for (const [, hi] of spans(x, z)) if (hi <= max && hi > y) y = hi;
+  return y;
+}

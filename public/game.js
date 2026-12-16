@@ -1,6 +1,11 @@
 import * as THREE from 'three';
-import { BUILDING, BUILDING_H, CEILING, CELL, COLS, ROWS, SIZE_X, SIZE_Z, WALL_H, CRATE_H, GRID, center, heightAt, solid, toCell } from './map.js';
+import {
+  BOXES, BUILDING, BUILDING_H, CELL, COLS, CRATE_H, FLOORS, GRID, HELIPAD, RAMPS, ROWS, SIZE_X, SIZE_Z, WALL_H,
+  center, floorAt, obstructed, perch, solid, spans, toCell,
+} from './map.js';
 import { BOT_HP, EYE, ORDER, PLAYER_HP, WEAPONS } from './weapons.js';
+import { HELI, HOME, heliFloor, stepHeli } from './heli.js';
+import { makeHelicopter } from './helicopter.js';
 import { createEffects, createPickups, createSounds, makeBar, makeStain, makeWeapon } from './arsenal.js';
 
 const $ = (id) => document.getElementById(id);
@@ -83,67 +88,142 @@ function addBoxes(char, height, map) {
 addBoxes('#', WALL_H, wallTex);
 addBoxes('c', CRATE_H, crateTex);
 
-// ---------- Immeuble : rez-de-chaussée ouvert, étages pleins au-dessus ----------
+// ---------- Immeuble ----------
+const padLights = [];
 {
-  const { x0, x1, z0, z1 } = BUILDING;
-  const w = x1 - x0, d = z1 - z0, h = BUILDING_H - CEILING;
-  const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
-
-  const plaster = canvasTexture(128, (g, s) => {
-    speckle(g, s, '#b7aa95', 300, .04);
-    g.fillStyle = '#6d6254'; g.fillRect(0, s - 12, s, 12); // plinthe
-  });
-  addBoxes('B', CEILING, plaster);
-
-  // Une case de façade = une fenêtre de 4 x 4,4 ; 4 x 4 cases pour varier les vitres.
-  const facade = (across) => canvasTexture(512, (g, s) => {
-    speckle(g, s, '#9c5f49', 4000, .09);
-    const c = s / 4;
-    for (let y = 0; y < 4; y++) {
-      g.fillStyle = '#cfc4b0'; g.fillRect(0, y * c + c - 10, s, 10);
+  const lambert = (o) => new THREE.MeshLambertMaterial(o);
+  const brick = canvasTexture(256, (g, s) => {
+    speckle(g, s, '#9c5f49', 1500, .09);
+    g.strokeStyle = 'rgba(225,205,180,.3)'; g.lineWidth = 2;
+    for (let y = 0; y < 8; y++) {
+      g.strokeRect(-4, y * 32, s + 8, 32);
       for (let x = 0; x < 4; x++) {
-        g.fillStyle = '#e4dccb'; g.fillRect(x * c + 28, y * c + 22, c - 56, c - 52);
-        g.fillStyle = Math.random() < .3 ? '#ffdf94' : '#35495a'; g.fillRect(x * c + 35, y * c + 29, c - 70, c - 66);
-        g.fillStyle = '#e4dccb'; g.fillRect(x * c + c / 2 - 2, y * c + 29, 4, c - 66);
+        const px = x * 64 + (y % 2) * 32;
+        g.beginPath(); g.moveTo(px, y * 32); g.lineTo(px, y * 32 + 32); g.stroke();
       }
     }
-  }, across / (CELL * 4), 1);
-  const lambert = (o) => new THREE.MeshLambertMaterial(o);
-  const sideX = lambert({ map: facade(d) }), sideZ = lambert({ map: facade(w) });
-  const roof = lambert({ color: 0x6b6a67 }), ceiling = lambert({ color: 0xd8d2c6, emissive: 0x5a554a });
-  const add = (geo, mat, x, y, z) => {
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = mesh.receiveShadow = true;
-    scene.add(mesh);
-    return mesh;
-  };
-  add(new THREE.BoxGeometry(w, h, d), [sideX, sideX, roof, ceiling, sideZ, sideZ], mx, CEILING + h / 2, mz);
-
-  // Toit : rebord, cage d'escalier et climatiseurs
-  for (const s of [-1, 1]) {
-    add(new THREE.BoxGeometry(w + .6, 1, .6), roof, mx, BUILDING_H + .5, mz + s * d / 2);
-    add(new THREE.BoxGeometry(.6, 1, d + .6), roof, mx + s * w / 2, BUILDING_H + .5, mz);
-    add(new THREE.BoxGeometry(3, 1.6, 2.4), lambert({ color: 0xa9adb0 }), mx + s * w / 4, BUILDING_H + .8, mz - s * d / 4);
-  }
-  add(new THREE.BoxGeometry(6, 3.4, 5), lambert({ color: 0x8d5643 }), mx, BUILDING_H + 1.7, mz);
-
+  }, .5, .5);
   const tiles = canvasTexture(128, (g, s) => {
     speckle(g, s, '#8f8a80', 300, .08);
     g.fillStyle = 'rgba(0,0,0,.16)'; g.fillRect(0, 0, s / 2, s / 2); g.fillRect(s / 2, s / 2, s / 2, s / 2);
-  }, w / CELL, d / CELL);
-  const floor = add(new THREE.PlaneGeometry(w, d), lambert({ map: tiles }), mx, 0.02, mz);
-  floor.rotation.x = -Math.PI / 2;
-  floor.castShadow = false;
+  }, .25, .25);
+  const plaster = lambert({ color: 0xc2b59f, emissive: 0x2a2620 });
+  const cream = lambert({ color: 0xcfc4b0 });
+  const ceiling = lambert({ color: 0xd8d2c6, emissive: 0x5a554a });
+  const all = (m) => [m, m, m];
 
-  // Éclairage intérieur
-  for (const [lx, lz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-    const x = mx + lx * w / 4, z = mz + lz * d / 4;
-    const lamp = new THREE.Mesh(new THREE.BoxGeometry(2, .08, .6), new THREE.MeshBasicMaterial({ color: 0xfff4d6 }));
-    lamp.position.set(x, CEILING - .04, z);
-    const light = new THREE.PointLight(0xffe2b0, 30, 16);
-    light.position.set(x, CEILING - 1, z);
-    scene.add(lamp, light);
+  // Matériaux par type de boîte : [côtés, dessus, dessous]
+  const looks = {
+    plaster: all(plaster),
+    slab: [cream, lambert({ map: tiles }), ceiling],
+    brick: all(lambert({ map: brick, emissive: 0x1c1310 })),
+    rail: all(lambert({ color: 0x3d4650 })),
+    shed: all(lambert({ color: 0x8d5643 })),
+    edge: all(lambert({ color: 0x6b6a67 })),
+    vent: all(lambert({ color: 0xa9adb0 })),
+    pad: all(lambert({ color: 0x54585c })),
+    step: [lambert({ color: 0x8b857b }), lambert({ color: 0xb3ada1 }), cream],
+  };
+
+  // Regroupe toutes les boîtes d'un type en un seul objet, texture à l'échelle du monde.
+  function merge(boxes, materials) {
+    const geo = new THREE.BufferGeometry(), pos = [], nor = [], uv = [];
+    const face = (n, pts) => {
+      for (const i of [0, 1, 2, 0, 2, 3]) {
+        const [x, y, z] = pts[i];
+        pos.push(x, y, z); nor.push(...n);
+        uv.push(...(n[1] ? [x, z] : n[0] ? [z, y] : [x, y]));
+      }
+    };
+    const sides = ({ x0, x1, y0, y1, z0, z1 }) => {
+      face([1, 0, 0], [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]]);
+      face([-1, 0, 0], [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]]);
+      face([0, 0, 1], [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]);
+      face([0, 0, -1], [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]]);
+    };
+    const top = ({ x0, x1, y1, z0, z1 }) => face([0, 1, 0], [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]]);
+    const bottom = ({ x0, x1, y0, z0, z1 }) => face([0, -1, 0], [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]);
+    [sides, top, bottom].forEach((draw, i) => {
+      const start = pos.length / 3;
+      boxes.forEach(draw);
+      geo.addGroup(start, pos.length / 3 - start, i);
+    });
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const mesh = new THREE.Mesh(geo, materials);
+    mesh.castShadow = mesh.receiveShadow = true;
+    scene.add(mesh);
+  }
+  for (const kind of new Set(BOXES.map((b) => b.kind))) merge(BOXES.filter((b) => b.kind === kind), looks[kind]);
+
+  // Marches : on glisse sur une pente, mais on voit un escalier.
+  const STEPS = 16;
+  merge(RAMPS.flatMap((r) => Array.from({ length: STEPS }, (_, i) => {
+    const w = (r.x1 - r.x0) / STEPS, n = r.dir > 0 ? i : STEPS - 1 - i;
+    return { x0: r.x0 + n * w, x1: r.x0 + (n + 1) * w, y0: r.y0, y1: r.y0 + ((r.y1 - r.y0) * (i + .5)) / STEPS, z0: r.z0, z1: r.z1 };
+  })), looks.step);
+
+  // Sol du rez-de-chaussée
+  const { x0, x1, z0, z1 } = BUILDING, w = x1 - x0, d = z1 - z0, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+  const floorTex = tiles.clone();
+  floorTex.repeat.set(w / CELL, d / CELL);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d), lambert({ map: floorTex }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(mx, .02, mz);
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  // Plafonniers à chaque étage ; seules les lampes du bas éclairent vraiment (les étages ont des fenêtres).
+  const lampGeo = new THREE.BoxGeometry(2, .08, .6), lampMat = new THREE.MeshBasicMaterial({ color: 0xfff4d6 });
+  for (let k = 1; k < FLOORS.length; k++) for (const [lx, lz] of [[-1, 1], [1, -1], [1, 1], [-1.6, -1]]) { // la dernière est décalée pour éviter l'escalier
+    const x = mx + lx * w / 4, z = mz + lz * d / 4, y = FLOORS[k] - .34;
+    if (k === 1) {
+      const light = new THREE.PointLight(0xffe2b0, 30, 16);
+      light.position.set(x, y - 1, z);
+      scene.add(light);
+    }
+    if (solid(x, y + .1, z)) {
+      const lamp = new THREE.Mesh(lampGeo, lampMat);
+      lamp.position.set(x, y, z);
+      scene.add(lamp);
+    }
+  }
+
+  // Héliport : marquage, balises et manche à air
+  const marks = canvasTexture(1024, (g, s) => {
+    speckle(g, s, '#54585c', 5000, .1);
+    g.strokeStyle = '#f2f2ee'; g.lineWidth = 14; g.strokeRect(30, 30, s - 60, s - 60);
+    g.strokeStyle = '#f5c518'; g.lineWidth = 34;
+    g.beginPath(); g.arc(s / 2, s / 2, 370, 0, 7); g.stroke();
+    g.fillStyle = '#f2f2ee';
+    g.fillRect(340, 310, 80, 404); g.fillRect(604, 310, 80, 404); g.fillRect(400, 472, 224, 80);
+  });
+  const { x: px, z: pz, size, y: py } = HELIPAD;
+  const deck = new THREE.Mesh(new THREE.PlaneGeometry(size, size), lambert({ map: marks }));
+  deck.rotation.x = -Math.PI / 2;
+  deck.position.set(px, py + .02, pz);
+  deck.receiveShadow = true;
+  scene.add(deck);
+  const bulb = new THREE.SphereGeometry(.14, 12, 8);
+  for (let i = 0; i < 16; i++) {
+    const side = Math.floor(i / 4), t = (i % 4) / 4 * size - size / 2, e = size / 2 - .25;
+    const [lx, lz] = [[t, -e], [e, t], [-t, e], [-e, -t]][side];
+    const light = new THREE.Mesh(bulb, new THREE.MeshBasicMaterial());
+    light.position.set(px + Math.max(-e, Math.min(e, lx)), py + .08, pz + Math.max(-e, Math.min(e, lz)));
+    scene.add(light);
+    padLights.push(light.material);
+  }
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, 4, 8), lambert({ color: 0xe8e8e8 }));
+  pole.position.set(x1 - .25, BUILDING_H + 3, z0 + .25);
+  scene.add(pole);
+  for (let i = 0; i < 5; i++) {
+    const r = .42 - i * .05;
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(r - .05, r, .5, 14, 1, true),
+      lambert({ color: i % 2 ? 0xffffff : 0xff5a1f, side: THREE.DoubleSide }));
+    ring.rotation.z = Math.PI / 2 + .15;
+    ring.position.set(x1 - .6 - i * .49, BUILDING_H + 4.8 - i * .075, z0 + .25);
+    scene.add(ring);
   }
 }
 sun.shadow.autoUpdate = false; // la map ne bouge pas
@@ -165,6 +245,79 @@ const bots = new Map(); // id -> { def, sprite, audio, buffer, tx, tz }
 const effects = createEffects(scene);
 const pickups = createPickups(scene);
 const sounds = createSounds(listener, scene);
+
+// ---------- Hélicoptère ----------
+const heli = { ...makeHelicopter(), to: { ...HOME, pitch: 0, roll: 0 }, fresh: true, hp: HELI.hp, pilot: 0, bar: makeBar(2.6) };
+heli.audio = sounds.rotor(heli.group);
+heli.bar.group.position.y = 3.9;
+heli.group.add(heli.bar.group);
+heli.group.visible = false;
+scene.add(heli.group, heli.shadow);
+let flying = null; // quand on pilote : { x, y, z, vx, vy, vz, yaw, pitch, roll }
+let nextGun = 0;
+
+const nearHeli = () => heli.hp > 0 && !heli.pilot
+  && Math.hypot(me.x - heli.to.x, me.z - heli.to.z) < HELI.reach && Math.abs(me.y - heli.to.y) < 2;
+
+function updateHeli(now, dt, k) {
+  const alive = heli.hp > 0, at = flying ?? heli.to, p = heli.group.position;
+  heli.group.visible = heli.shadow.visible = alive;
+  if (flying || heli.fresh) { p.set(at.x, at.y, at.z); heli.body.rotation.set(at.pitch, at.yaw, at.roll); heli.fresh = false; }
+  else {
+    p.lerp(at, k);
+    const r = heli.body.rotation;
+    r.x += (at.pitch - r.x) * k; r.z += (at.roll - r.z) * k;
+    r.y += Math.atan2(Math.sin(at.yaw - r.y), Math.cos(at.yaw - r.y)) * k;
+  }
+  // Le rotor se lance et s'arrête progressivement.
+  heli.spin += ((alive && heli.pilot ? 1 : 0) - heli.spin) * (1 - Math.exp(-1.5 * dt));
+  if (!alive) heli.spin = 0;
+  heli.rotor.rotation.y += heli.spin * 26 * dt;
+  if (now - (heli.shotAt ?? -1e9) < 150) heli.barrels.rotation.z += 30 * dt;
+  heli.audio.setVolume(joined ? heli.spin * 0.8 : 0);
+  heli.audio.setPlaybackRate(0.6 + heli.spin * 0.4);
+  heli.bar.group.visible = !flying && heli.hp < HELI.hp;
+  heli.shadow.position.set(p.x, heliFloor(p.x, p.z, p.y + 0.1) + 0.05, p.z);
+
+  $('prompt').hidden = !joined || !me.alive || !(flying || nearHeli());
+  $('prompt').textContent = flying ? 'Espace : monter, Maj : descendre, E : sortir' : 'E : piloter l’hélicoptère';
+  $('heliHp').hidden = !flying;
+  $('stamina').hidden = !!flying;
+  $('heliHp').firstElementChild.style.transform = `scaleX(${heli.hp / HELI.hp})`;
+  $('heliHp').lastElementChild.textContent = `Hélico ${heli.hp}`;
+  $('heliHp').classList.toggle('low', heli.hp <= HELI.hp * 0.3);
+}
+
+function flyHeli(dt) {
+  const on = (...c) => c.some((key) => keys.has(key));
+  stepHeli(flying, {
+    f: on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown'),
+    s: on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'),
+    u: on('Space') - on('ShiftLeft', 'ShiftRight'),
+    yaw: me.yaw,
+  }, dt);
+  Object.assign(me, { x: flying.x, y: flying.y, z: flying.z });
+}
+
+// Caméra derrière et au-dessus de l'hélico, dans l'axe du regard.
+function heliCamera() {
+  const dx = Math.sin(me.yaw) * Math.cos(me.pitch), dy = -Math.sin(me.pitch), dz = Math.cos(me.yaw) * Math.cos(me.pitch);
+  const y = flying.y + 4;
+  let d = 0;
+  while (d < 13 && y + dy * (d + 0.5) > 0.5 && !solid(flying.x + dx * (d + 0.5), y + dy * (d + 0.5), flying.z + dz * (d + 0.5))) d += 0.25;
+  camera.position.set(flying.x + dx * d, y + dy * d, flying.z + dz * d);
+  camera.rotation.set(me.pitch, me.yaw, 0);
+}
+
+function fireGun(now) {
+  if (!firing || menuOpen || now < nextGun) return;
+  nextGun = now + HELI.gun.cooldown;
+  sendFly();
+  const { x, y, z } = camera.position;
+  send({ type: 'gun', x, y, z, yaw: me.yaw, pitch: me.pitch, t: serverTime - 70 });
+  sounds.here('gun');
+}
+const sendFly = () => send({ type: 'fly', x: flying.x, y: flying.y, z: flying.z, yaw: flying.yaw, pitch: flying.pitch, roll: flying.roll });
 
 // Tête du bot de secours, utilisé tant qu'aucun nextbot n'est importé.
 const faceCanvas = document.createElement('canvas');
@@ -395,7 +548,7 @@ function addStain() {
 }
 
 function equip(type) {
-  weapon = type && ammo[type] > 0 ? type : null;
+  weapon = type && !flying && ammo[type] > 0 ? type : null;
   for (const t of ORDER) viewModels[t].visible = t === weapon;
   showAmmo();
 }
@@ -438,6 +591,7 @@ function connect() {
   };
   ws.onclose = () => {
     me.alive = false;
+    flying = null;
     equip(null);
     stopRevenge();
     if (joined) openMenu();
@@ -470,9 +624,23 @@ const handlers = {
     openMenu();
     $('status').textContent = 'La partie est pleine, réessaie plus tard.';
   },
+  pilot(m) {
+    if (m.on) {
+      flying = { x: m.x, y: m.y, z: m.z, vx: 0, vy: 0, vz: 0, yaw: m.yaw, pitch: 0, roll: 0 };
+      me.yaw = m.yaw;
+      me.pitch = -0.15;
+      equip(null);
+    } else {
+      flying = null;
+      Object.assign(me, { x: m.x, y: m.y, z: m.z, vy: 0, grounded: false });
+      equip(owned()[0] ?? null);
+    }
+  },
+  note(m) { addFeed(m.text); },
+  crash(m) { addFeed(`${m.by} a explosé l’hélicoptère, de retour dans ${HELI.respawn / 1000} s`); },
   spawn(m) {
-    Object.assign(me, { x: m.x, y: 0, z: m.z, vy: 0, pitch: 0, alive: true, stamina: 1, tired: false });
-    me.y = tallest(m.x, m.z, CRATE_H); // apparition possible sur une caisse
+    flying = null;
+    Object.assign(me, { x: m.x, y: m.y, z: m.z, vy: 0, pitch: 0, alive: true, stamina: 1, tired: false });
     me.yaw = openYaw(m.x, m.z);
     $('scare').hidden = true;
     stopRevenge();
@@ -493,7 +661,10 @@ const handlers = {
   shot(m) {
     if (!joined) return;
     const from = new THREE.Vector3(...m.from);
-    if (m.id === me.id) { // part du canon affiché à l'écran
+    if (m.weapon === 'gun') {
+      heli.shotAt = performance.now();
+      if (m.id !== me.id) sounds.at('gun', from);
+    } else if (m.id === me.id) { // part du canon affiché à l'écran
       from.copy(camera.localToWorld(new THREE.Vector3(0.22, -0.16, -0.8)));
     } else {
       from.y -= 0.5;
@@ -534,6 +705,7 @@ const handlers = {
   kill(m) { addFeed(`${m.by} a tué ${m.who}${m.bot ? ', de retour dans 15 s' : ''}`); },
   killed(m) {
     me.alive = false;
+    flying = null;
     equip(null);
     showHealth(0);
     if (m.by) return startRevenge(m);
@@ -543,6 +715,7 @@ const handlers = {
   },
   caught(m) {
     me.alive = false;
+    flying = null;
     equip(null);
     $('scareImg').hidden = false;
     const b = bots.get(m.bot);
@@ -559,15 +732,21 @@ const handlers = {
   },
   state(m) {
     serverTime = m.t;
-    for (const [id, x, z, hp] of m.b) {
+    for (const [id, x, y, z, hp] of m.b) {
       const b = bots.get(id);
       if (!b) continue;
       if (hp > 0 && hp < b.hp) b.flash = 1;
       if (hp > 0 && b.hp === 0) b.fresh = true; // de retour ailleurs : pas de glissade
-      Object.assign(b, { tx: x, tz: z, hp });
+      Object.assign(b, { tx: x, ty: y, tz: z, hp });
       b.bar.set(hp / BOT_HP);
     }
     pickups.sync(m.k);
+    {
+      const [x, y, z, yaw, pitch, roll, hp, pilot] = m.h;
+      if ((hp > 0 && heli.hp === 0) || Math.hypot(x - heli.to.x, z - heli.to.z) > 8) heli.fresh = true;
+      Object.assign(heli, { to: { x, y, z, yaw, pitch, roll }, hp, pilot });
+      heli.bar.set(hp / HELI.hp);
+    }
     const flying = new Set(m.g.map((g) => g[0]));
     for (const [id, mesh] of grenades) if (!flying.has(id)) { scene.remove(mesh); grenades.delete(id); }
     for (const [id, x, y, z, tomato] of m.g) {
@@ -766,6 +945,7 @@ addEventListener('keydown', (e) => {
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   const slot = /^Digit([1-4])$/.exec(e.code);
   if (slot && ammo[ORDER[slot[1] - 1]] > 0) equip(ORDER[slot[1] - 1]);
+  if (e.code === 'KeyE' && !e.repeat && me.alive && (flying || nearHeli())) send({ type: 'board' });
   keys.add(e.code);
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
@@ -773,7 +953,7 @@ addEventListener('blur', () => { keys.clear(); firing = false; });
 $('view').addEventListener('mousedown', (e) => {
   if (e.button !== 0 || menuOpen) return;
   firing = true;
-  if (me.alive && !weapon) sounds.here('empty');
+  if (me.alive && !weapon && !flying) sounds.here('empty');
 });
 addEventListener('mouseup', (e) => { if (e.button === 0) firing = false; });
 $('view').addEventListener('contextmenu', (e) => e.preventDefault());
@@ -792,28 +972,24 @@ addEventListener('mousemove', (e) => {
 });
 
 // ---------- Physique ----------
-// Plus haut obstacle sous le joueur, sans dépasser limit.
-function tallest(x, z, limit) {
-  let h = 0;
-  for (const cx of [toCell(x - RADIUS), toCell(x + RADIUS)])
-    for (const cz of [toCell(z - RADIUS), toCell(z + RADIUS)]) {
-      const c = heightAt(cx, cz);
-      if (c <= limit) h = Math.max(h, c);
-    }
-  return h;
-}
+const HEIGHT = 1.75, STEP = 0.5; // STEP : hauteur franchie en marchant (escaliers, héliport)
+const corners = (x, z) => [[x - RADIUS, z - RADIUS], [x + RADIUS, z - RADIUS], [x - RADIUS, z + RADIUS], [x + RADIUS, z + RADIUS]];
+const step = () => (me.grounded ? STEP : 0.1);
+// Sol sous le joueur, sans dépasser max.
+const floorUnder = (x, z, max) => Math.max(...corners(x, z).map(([a, b]) => floorAt(a, b, max)));
+// On ne peut pas atterrir là où les bots ne vont pas (dessus des murs, abri du toit) : ces endroits bloquent à toute hauteur.
+const blocked = (x, z, y) => corners(x, z).some(([a, b]) => perch(a, y, b) || obstructed(a, b, y + step(), y + HEIGHT));
 // Direction la plus dégagée, pour ne pas apparaître face à un mur.
 function openYaw(x, z) {
   let best = 0, bestLen = -1;
   for (let i = 0; i < 16; i++) {
     const a = (i / 16) * Math.PI * 2;
     let len = 0;
-    while (len < 60 && tallest(x - Math.sin(a) * len, z - Math.cos(a) * len, Infinity) < WALL_H) len += 0.5;
+    while (len < 60 && !solid(x - Math.sin(a) * len, 2, z - Math.cos(a) * len)) len += 0.5;
     if (len > bestLen) { bestLen = len; best = a; }
   }
   return best;
 }
-const blocked = (x, z, y) => tallest(x, z, Infinity) > y + 0.1;
 
 function movePlayer(dt) {
   const on = (...c) => c.some((k) => keys.has(k));
@@ -833,11 +1009,19 @@ function movePlayer(dt) {
   if (!blocked(me.x + dx, me.z, me.y)) me.x += dx;
   if (!blocked(me.x, me.z + dz, me.y)) me.z += dz;
 
-  if (me.grounded && on('Space')) me.vy = JUMP;
-  const floor = tallest(me.x, me.z, me.y + 0.1);
+  const jump = me.grounded && on('Space');
+  if (jump) me.vy = JUMP;
+  const floor = floorUnder(me.x, me.z, me.y + step());
   me.vy -= GRAVITY * dt;
-  me.y += me.vy * dt;
-  me.grounded = me.y <= floor;
+  let y = me.y + me.vy * dt;
+  if (me.vy > 0) { // tête contre un plafond
+    const roof = Math.min(...corners(me.x, me.z).flatMap(([a, b]) => spans(a, b)).map(([lo]) => lo).filter((lo) => lo >= me.y + HEIGHT - 0.01));
+    if (y + HEIGHT > roof) { y = roof - HEIGHT; me.vy = 0; }
+  }
+  // En descendant un escalier, on reste collé aux marches.
+  const stick = me.grounded && !jump && me.y - floor < STEP;
+  me.y = y;
+  me.grounded = stick || me.y <= floor;
   if (me.grounded) { me.y = floor; me.vy = 0; }
 }
 
@@ -850,18 +1034,19 @@ renderer.setAnimationLoop((now) => {
 
   if (joined) {
     if (me.alive) {
-      movePlayer(dt);
+      if (flying) flyHeli(dt); else movePlayer(dt);
       if (now - lastSend > 50) {
         lastSend = now;
-        sendMove();
+        if (flying) sendFly(); else sendMove();
       }
     }
     if (revenge) updateRevenge(now, dt);
+    else if (flying) heliCamera();
     else {
       camera.position.set(me.x, me.y + EYE, me.z);
       camera.rotation.set(me.pitch, me.yaw, 0);
     }
-    if (me.alive) fire(now);
+    if (me.alive) { if (flying) fireGun(now); else fire(now); }
     kick *= Math.exp(-12 * dt);
     if (weapon) {
       const sway = me.grounded && keys.size ? Math.sin(now / 90) * 0.008 : 0;
@@ -879,7 +1064,7 @@ renderer.setAnimationLoop((now) => {
     b.animate?.(now);
     if (b.tx === null) continue;
     const p = b.sprite.position;
-    const y = heightAt(toCell(b.tx), toCell(b.tz)) + b.sprite.scale.y / 2;
+    const y = b.ty + b.sprite.scale.y / 2;
     const dead = b.hp <= 0;
     b.audio.setVolume(dead ? 0 : 1);
     b.sprite.visible = b.loaded && !dead;
@@ -892,14 +1077,20 @@ renderer.setAnimationLoop((now) => {
     p.x += (b.tx - p.x) * k;
     p.y += (y - p.y) * k;
     p.z += (b.tz - p.z) * k;
-    nearest = Math.min(nearest, Math.hypot(p.x - me.x, p.z - me.z));
+    nearest = Math.min(nearest, Math.hypot(p.x - me.x, (b.ty - me.y) * 2, p.z - me.z));
   }
   for (const mesh of grenades.values()) mesh.position.lerp(mesh.userData.to, 1 - Math.exp(-25 * dt));
+  updateHeli(now, dt, k);
   pickups.update(now);
+  const glow = 0.35 + 0.65 * Math.max(0, Math.sin(now / 350));
+  for (const m of padLights) m.color.setRGB(glow, glow * 0.12, glow * 0.08);
   effects.update(dt);
   sounds.update();
-  for (const o of others.values()) {
+  for (const [id, o] of others) {
     if (o.tx === undefined) continue;
+    const inside = heli.pilot === id; // dans la cabine, on ne voit que le pseudo du pilote
+    for (const part of o.group.children) if (part !== o.bar.group) part.visible = part === o.tag || !inside;
+    o.tag.position.y = inside ? 3.1 : 2.15;
     const p = o.group.position;
     if (o.fresh) { p.set(o.tx, o.ty, o.tz); o.fresh = false; }
     p.x += (o.tx - p.x) * k; p.y += (o.ty - p.y) * k; p.z += (o.tz - p.z) * k;
