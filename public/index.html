@@ -31,10 +31,8 @@
     <b>Le patron</b>
     <p>Salut chef ! Je te sers quoi ?</p>
     <ul>
-      <li><kbd>1</kbd> <span id="carOffer"></span></li>
-      <li><kbd>2</kbd> <span id="bootsOffer"></span></li>
-      <li><kbd>3</kbd> <span id="nukeOffer"></span></li>
-      <li><kbd>4</kbd> Non merci</li>
+      <li><kbd>1</kbd> Ouvrir la boutique</li>
+      <li><kbd>2</kbd> Quitter</li>
     </ul>
   </div>
   <div id="scope" hidden></div>
@@ -55,6 +53,17 @@
     <div id="health" role="img" aria-label="Vie"><i></i><span id="hp">100</span></div>
     <div id="stamina"><i></i></div>
     <div id="heliHp" role="img" aria-label="État de l’hélicoptère" hidden><i></i><span></span></div>
+  </div>
+</div>
+
+<div id="shop" role="dialog" aria-labelledby="shopTitle" hidden>
+  <div id="shopBox">
+    <header>
+      <h2 id="shopTitle">La boutique du patron</h2>
+      <span class="price"><img src="images/d20.png" alt="Tes gemmes"><b id="shopCoins">0</b></span>
+    </header>
+    <ul id="shopItems"></ul>
+    <footer><span>La partie continue, surveille tes arrières !</span><button type="button" id="shopClose">Quitter</button></footer>
   </div>
 </div>
 

@@ -104,22 +104,28 @@ load('amongus', ({ scene }) => {
   scene.position.y -= box.min.y * k;
   hunter = scene;
   summoned.splice(0).forEach((group) => group.add(hunter.clone()));
-  portrait = photo(hunter.clone());
+  portrait = photo(hunter.clone(), new THREE.Vector3(0.6, 2, -4.6), new THREE.Vector3(0, HUNTER_H / 2, 0));
 });
-// Image du modèle vu de face, affichée quand il attrape le joueur.
-function photo(model) {
+// Image d'un modèle, prise depuis eye en visant target.
+function photo(model, eye, target) {
   const r = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
   r.setSize(512, 512);
-  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, 1, 0.1, 50), light = new THREE.DirectionalLight(0xffffff, 2.5);
-  light.position.set(2, 4, -5);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100), light = new THREE.DirectionalLight(0xffffff, 2.5);
   scene.add(model, light, new THREE.HemisphereLight(0xffffff, 0x553333, 1.8));
-  camera.position.set(0.6, 2, -4.6);
-  camera.lookAt(0, HUNTER_H / 2, 0);
+  light.position.set(eye.x + 2, eye.y + 4, eye.z);
+  camera.position.copy(eye);
+  camera.lookAt(target);
   r.render(scene, camera);
   const url = r.domElement.toDataURL();
   r.dispose();
   r.forceContextLoss();
   return url;
+}
+// Image d'un objet entier, vu depuis la direction from ; null si son modèle n'est pas encore chargé.
+export function snapshot(model, from) {
+  const ball = new THREE.Box3().setFromObject(model).getBoundingSphere(new THREE.Sphere());
+  if (!(ball.radius > 0)) return null;
+  return photo(model, new THREE.Vector3(...from).setLength(ball.radius * 2.7).add(ball.center), ball.center);
 }
 export const hunterPortrait = () => portrait;
 export function makeHunter() {

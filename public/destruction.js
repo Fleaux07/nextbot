@@ -23,7 +23,7 @@ function chunkGeometry() {
   return geo;
 }
 
-function makeBomb() {
+export function makeBomb() {
   const group = new THREE.Group(), body = new THREE.MeshLambertMaterial({ color: 0x3f4a3a }), band = new THREE.MeshLambertMaterial({ color: 0xf5c518 });
   const hull = new THREE.Mesh(new THREE.CapsuleGeometry(2.4, 7, 8, 18), body);
   const stripe = new THREE.Mesh(new THREE.CylinderGeometry(2.46, 2.46, 0.8, 18), band);

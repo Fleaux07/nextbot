@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import {
   BOXES, BUILDING, BUILDING_H, CELL, COLS, CRATE_H, FLOORS, GRID, HELIPAD, RAMPS, ROWS, SIZE_X, SIZE_Z, WALL_H,
-  center, evict, solid, toCell,
+  center, evict, razed, solid, toCell,
 } from './map.js';
 import { BOT_HP, EYE, ORDER, PLAYER_HP, WEAPONS } from './weapons.js';
 import { launch, stepThrown, throwBody, unstick, walk } from './body.js';
 import { makeRagdoll } from './ragdoll.js';
 import { HELI, HOME, heliFloor, stepHeli } from './heli.js';
 import { CAR, VENDOR, nudge, stepCar } from './car.js';
-import { BOOTS, CAR_PRICE, NUKE_PRICE } from './shop.js';
+import { BOOTS } from './shop.js';
+import { createShop } from './boutique.js';
 import { PLANE } from './events.js';
 import { createDestruction } from './destruction.js';
 import { createVendor, hunterPortrait, makeBoots, makeCar, makeDrop, makeHunter, makePlane } from './models.js';
@@ -310,11 +311,28 @@ let purse = { coins: 0, boots: false };
 function showPurse() {
   $('coins').textContent = purse.coins;
   $('boots').hidden = !purse.boots;
-  $('bootsOffer').textContent = purse.boots ? 'Bottes boostées, déjà à tes pieds' : `Bottes boostées, ${BOOTS.price} gemmes`;
-  $('nukeOffer').textContent = `Une nuke, ${NUKE_PRICE} gemmes`;
-  $('carOffer').textContent = `La banana car, ${CAR_PRICE} gemmes`;
 }
 showPurse();
+
+// Boutique : elle libère la souris, sans mettre la partie en pause.
+let shopping = false;
+const shop = createShop({ buy: (type) => send({ type }), leave: () => closeShop() });
+const stock = () => ({ ...purse, nuke: !!nuke, razed });
+function openShop() {
+  talking = false;
+  shopping = true;
+  firing = aiming = false;
+  keys.clear();
+  if (document.pointerLockElement) document.exitPointerLock();
+  shop.open(stock());
+}
+function closeShop() {
+  if (!shopping) return;
+  shopping = false;
+  shop.close();
+  document.activeElement?.blur();
+  if (!menuOpen) lockPointer(); // si le navigateur refuse, un clic dans le jeu suffit
+}
 
 function syncCars(list) {
   const ids = new Set(list.map((c) => c[0]));
@@ -404,9 +422,10 @@ function interact() {
 }
 function updatePrompt() {
   const free = joined && me.alive && !flying && !driving && !flattened();
-  if (!free || !nearVendor()) talking = false;
+  if (!free || !nearVendor() || destruction.watching) { talking = false; closeShop(); }
+  if (shopping) shop.update(stock());
   $('talk').hidden = !talking;
-  const text = !joined || !me.alive || talking || flattened() ? ''
+  const text = !joined || !me.alive || talking || shopping || flattened() ? ''
     : flying ? 'Espace : monter, Maj : descendre, E : sortir'
     : driving ? 'Espace : freiner, E : descendre'
     : nearVendor() ? 'E : parler au patron'
@@ -1061,7 +1080,10 @@ const handlers = {
     showAlert('Un amongus te traque !', 4000);
     sounds.here('siren');
   },
-  nuke(m) { nuke = { by: m.by, at: performance.now() + m.ms, beep: -1 }; },
+  nuke(m) {
+    nuke = { by: m.by, at: performance.now() + m.ms, beep: -1 };
+    if (m.id === me.id) closeShop();
+  },
   nuked(m) {
     nuke = null;
     alertUntil = 0;
@@ -1276,10 +1298,11 @@ setVolume();
 
 const lockPointer = () => Promise.resolve($('view').requestPointerLock?.()).catch(() => {});
 function openMenu() {
+  menuOpen = true;
   closeChat();
   closeConsole();
+  closeShop();
   aiming = false;
-  menuOpen = true;
   firing = false;
   keys.clear();
   if (document.pointerLockElement) document.exitPointerLock();
@@ -1303,7 +1326,7 @@ $('playForm').onsubmit = (e) => {
   lockPointer();
 };
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement || menuOpen || chatting || consoleOpen || performance.now() - chatClosedAt < 500) return;
+  if (document.pointerLockElement || menuOpen || chatting || consoleOpen || shopping || performance.now() - chatClosedAt < 500) return;
   openMenu();
 });
 
@@ -1400,15 +1423,17 @@ $('botForm').onsubmit = async (e) => {
 // ---------- Contrôles (e.code = position physique : marche en AZERTY et QWERTY) ----------
 addEventListener('keydown', (e) => {
   if (menuOpen) return;
+  if (shopping) { // les touches servent aux boutons de la boutique
+    if (e.code === 'Escape' || e.code === 'KeyE') closeShop();
+    return;
+  }
   if (e.code === 'Escape') return openMenu();
   if (isConsoleKey(e)) { e.preventDefault(); return openConsole(); }
   if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); return openChat(); }
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
-  if (talking && /^Digit[1-4]$/.test(e.code)) {
-    if (e.code === 'Digit1') send({ type: 'order' });
-    if (e.code === 'Digit2') send({ type: 'buy' });
-    if (e.code === 'Digit3') send({ type: 'nuke' });
+  if (talking && /^Digit[12]$/.test(e.code)) {
     talking = false;
+    if (e.code === 'Digit1') openShop();
     return;
   }
   const slot = /^Digit([1-7])$/.exec(e.code);
@@ -1429,7 +1454,7 @@ $('view').addEventListener('wheel', (e) => { if (!menuOpen && e.deltaY) cycle(Ma
 $('view').addEventListener('click', () => { if (!menuOpen && !document.pointerLockElement) lockPointer(); });
 addEventListener('mousemove', (e) => {
   // Sans capture de la souris (refusée par certains navigateurs), on regarde en glissant.
-  if (menuOpen || (!document.pointerLockElement && !e.buttons)) return;
+  if (menuOpen || shopping || (!document.pointerLockElement && !e.buttons)) return;
   if (revenge) {
     revenge.lookX = Math.max(-1, Math.min(1, revenge.lookX - e.movementX * 0.0022));
     revenge.lookY = Math.max(-0.8, Math.min(0.8, revenge.lookY - e.movementY * 0.0022));

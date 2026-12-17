@@ -128,3 +128,24 @@ kbd { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 6px;
 
 /* Cinématique de la nuke : plus rien à l'écran, sauf le flash */
 .cine #hud, .cine #scare, .cine #danger, .cine #pain, .cine #stains { visibility: hidden; }
+
+/* Boutique : le fond reste visible, car la partie continue */
+#shop { position: fixed; inset: 0; display: grid; place-items: safe center; overflow: auto; padding: 16px; background: rgb(12 14 18 / .45); }
+#shopBox { width: min(860px, 100%); padding: 20px; background: rgb(29 32 38 / .96); border-radius: 8px; border-top: 4px solid var(--y); }
+#shopBox header, #shopBox footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+#shopBox footer { color: var(--dim); font-size: 14px; }
+#shop .price { display: inline-flex; align-items: center; gap: 8px; }
+#shop .price img { width: 30px; height: 30px; }
+#shop .price b { font: 400 30px/1 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; font-variant-numeric: tabular-nums; }
+#shopItems { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 18px 0; padding: 0; list-style: none; }
+#shopItems li { display: flex; flex-direction: column; align-items: flex-start; padding: 14px; background: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+#shopItems > li > img { width: 100%; height: 150px; object-fit: contain; }
+#shopItems h3 { margin: 8px 0 4px; font-size: 24px; }
+#shopItems p { flex: 1; margin: 0 0 12px; font-size: 14px; color: var(--dim); }
+#shopItems button { width: 100%; margin-top: 12px; color: #000; background: var(--y); border-color: var(--y); }
+#shopItems button:hover { background: #ffe26b; }
+#shopItems button:disabled { color: var(--dim); background: transparent; border-color: var(--line); opacity: 1; }
+@media (max-width: 720px) {
+  #shopItems { grid-template-columns: 1fr; }
+  #shopItems > li > img { height: 110px; }
+}
