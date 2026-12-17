@@ -1,5 +1,5 @@
 // Déplacement des nextbots : recherche de chemin (étages compris) + ligne de vue.
-import { BREAKABLE, CELL, COLS, GRID, ROWS, broken, setRazed, SIZE_X, SIZE_Z, cellAt, center, floorAt, isWall, obstructed, spans } from './public/map.js';
+import { BREAKABLE, CELL, COLS, GRID, PIECES, ROWS, broken, setRazed, SIZE_X, SIZE_Z, cellAt, center, floorAt, isWall, obstructed, spans } from './public/map.js';
 
 const RADIUS = 1;
 const HEAD = 3; // hauteur libre nécessaire
@@ -38,18 +38,21 @@ const at = new Map(); // numéro de case -> nœuds de la case
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const around = (cell) => SIDES.flatMap(([dx, dz]) => at.get(cell + dz * COLS + dx) ?? []);
 
-// Les calculs dans l'immeuble et le kebab sont lourds : on les garde, car seul le contenu des cases concernées compte.
+// Ces calculs sont lourds : on les garde, car seul le contenu des cases concernées compte.
+// On ne garde pas ceux des cases de l'immeuble où il manque des morceaux (holed).
 const known = new Map();
 function remember(key, compute) {
   if (!known.has(key)) known.set(key, compute());
   return known.get(key);
 }
-const inBuilding = (cell) => 'BisK'.includes(cellAt(cell % COLS, Math.floor(cell / COLS)));
+const holed = new Set();
+const kind = (cell) => cellAt(cell % COLS, Math.floor(cell / COLS));
 const cellOf = (n) => Math.floor(n.z / CELL) * COLS + Math.floor(n.x / CELL);
 function linked(a, b) {
+  if (Math.abs(a.y - b.y) > 3.5) return false; // pas au même étage, même par l'escalier
   const ca = cellOf(a), cb = cellOf(b);
-  if (!inBuilding(ca) && !inBuilding(cb)) return clearLine(a, b);
-  return remember(`${ca},${a.y},${cb},${b.y}`, () => clearLine(a, b));
+  if (holed.has(ca) || holed.has(cb)) return clearLine(a, b);
+  return remember(`${ca}${kind(ca)}${a.y},${cb}${kind(cb)}${b.y}`, () => clearLine(a, b));
 }
 
 // Endroits où un bot tient debout dans une case.
@@ -57,22 +60,26 @@ function standing(cell) {
   const cx = cell % COLS, cz = Math.floor(cell / COLS), x = center(cx), z = center(cz);
   if (cellAt(cx, cz) === '#') return [];
   const levels = () => [...new Set([0, ...spans(x, z).map(([, hi]) => hi)])].filter((y) => !obstructed(x, z, y + 0.01, y + HEAD));
-  return (inBuilding(cell) ? remember(cell, levels) : levels())
+  return (holed.has(cell) ? levels() : remember(`${cell}${kind(cell)}`, levels))
     .map((y) => ({ x, y, z, links: [] }));
 }
 
+const stale = new Set(); // cases de l'immeuble qui ont changé depuis le dernier calcul
 function buildGraph() {
-  nodes.length = 0;
   at.clear();
-  const all = [];
+  stale.clear();
   for (let cell = 0; cell < ROWS * COLS; cell++) {
     const list = standing(cell);
     if (list.length) at.set(cell, list);
-    all.push(...list);
   }
   for (const [cell, list] of at) for (const n of list) for (const o of around(cell)) if (linked(n, o)) n.links.push(o);
-  // On ne garde que ce qui est accessible depuis le coin de la map.
-  const seen = new Set([all[0]]);
+  keepReachable();
+}
+// On ne garde que ce qui est accessible depuis le coin de la map.
+function keepReachable() {
+  for (const n of nodes) n.i = undefined;
+  nodes.length = 0;
+  const seen = new Set([at.get(COLS + 1)[0]]);
   for (const n of seen) for (const o of n.links) seen.add(o);
   for (const n of seen) { n.i = nodes.length; nodes.push(n); }
 }
@@ -109,6 +116,29 @@ export function openWall(cell) {
 }
 export function closeWall(cell) {
   if (broken.delete(cell)) refresh(cell);
+}
+
+// Morceaux d'immeuble détruits ou remis en place. Le graphe se recalcule à part, avec replan().
+export function setPieces(ids, gone) {
+  ids = [...ids];
+  for (const i of ids) PIECES[i].gone = gone;
+  const mark = (b, set) => {
+    for (let cz = Math.floor(b.z0 / CELL); cz * CELL < b.z1; cz++) for (let cx = Math.floor(b.x0 / CELL); cx * CELL < b.x1; cx++) set.add(cz * COLS + cx);
+  };
+  for (const i of ids) mark(PIECES[i], stale);
+  holed.clear();
+  for (const b of PIECES) if (b.gone) mark(b, holed);
+}
+// Met le graphe à jour autour de ces morceaux seulement : tout recalculer ferait saccader la partie.
+export function replan() {
+  for (const cell of stale) {
+    const list = standing(cell);
+    if (list.length) at.set(cell, list); else at.delete(cell);
+  }
+  const touched = new Set([...stale].flatMap((cell) => [cell, ...SIDES.map(([dx, dz]) => cell + dz * COLS + dx)]));
+  for (const cell of touched) for (const n of at.get(cell) ?? []) n.links = around(cell).filter((o) => linked(n, o));
+  stale.clear();
+  keepReachable();
 }
 
 // Nuke : tout tombe d'un coup. L'immeuble et le kebab se relèvent ensemble, les murs un par un avec closeWall.

@@ -1,8 +1,9 @@
 // Fenêtre de la boutique du patron : une fiche par objet, avec la photo de son modèle 3D.
 import { CAR } from './car.js';
 import { makeBomb } from './destruction.js';
-import { makeBoots, makeCar, snapshot } from './models.js';
-import { BOOTS, CAR_PRICE, NUKE_PRICE } from './shop.js';
+import { RAID } from './events.js';
+import { makeBoots, makeCar, makePlane, snapshot } from './models.js';
+import { BOOTS, CAR_PRICE, NUKE_PRICE, RAID_PRICE } from './shop.js';
 
 // order : message envoyé au serveur ; model : objet photographié, vu depuis from ;
 // taken : raison pour laquelle l'objet n'est pas en vente en ce moment, ou rien.
@@ -15,6 +16,11 @@ const ITEMS = [
     order: 'buy', name: 'Bottes boostées', price: BOOTS.price, from: [-0.9, 0.6, -1], model: makeBoots,
     text: `Tu cours ${Math.round((BOOTS.speed - 1) * 100)} % plus vite et tu sautes par-dessus les murs. À toi pour toute la partie.`,
     taken: (s) => s.boots && 'Déjà à tes pieds',
+  },
+  {
+    order: 'raid', name: 'Tir depuis les airs', price: RAID_PRICE, from: [1, 0.3, 1], model: makePlane,
+    text: `Monte dans le ciel, repère chaque joueur et lâche ${RAID.missiles} missiles en ${RAID.time / 1000} s. Touché, c’est mort.`,
+    taken: (s) => s.nuke && 'Nuke en route',
   },
   {
     order: 'nuke', name: 'Une nuke', price: NUKE_PRICE, from: [0.7, 0.25, 1], model: () => { const b = makeBomb(); b.rotation.z = -0.5; return b; },

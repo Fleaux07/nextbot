@@ -7,15 +7,15 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { WebSocketServer } from 'ws';
-import { BREAKABLE, SIZE_X, SIZE_Z, WALL_H, cellDistance, center, evict, floorAt, razed, heightAt, solid, wallsNear } from './public/map.js';
+import { BREAKABLE, SIZE_X, SIZE_Z, WALL_H, cellDistance, center, evict, floating, floorAt, razed, heightAt, PIECES, piecesNear, solid, wallsNear } from './public/map.js';
 import { BOT_HP, EYE, ORDER, PICKUPS, PLAYER_HP, WEAPONS } from './public/weapons.js';
 import { HELI, HOME, exitSpot, heliFloor, hitboxes, muzzle, seat } from './public/heli.js';
 import { CAR, PARKING, VENDOR, carBoxes, carSeat, nudge, runsOver, stepCar } from './public/car.js';
-import { BOOTS, CAR_PRICE, NUKE_PRICE } from './public/shop.js';
-import { HUNT, NUKE, PLANE } from './public/events.js';
+import { BOOTS, CAR_PRICE, NUKE_PRICE, RAID_PRICE } from './public/shop.js';
+import { HUNT, NUKE, PLANE, RAID } from './public/events.js';
 import { THROW } from './public/body.js';
-import { closeWall, dropSpot, farSpawn, moveBot, nearSpawn, openWall, raiseBuildings, razeMap } from './bots.js';
-import { blastPush, createRocket, stepRocket, blastDamage, castShot, createGrenade, createTomato, direction, meleeHit, stepGrenade, stepTomato } from './combat.js';
+import { closeWall, dropSpot, farSpawn, moveBot, nearSpawn, openWall, raiseBuildings, razeMap, replan, setPieces } from './bots.js';
+import { blastPush, createMissile, createRocket, stepRocket, blastDamage, castShot, createGrenade, createTomato, direction, meleeHit, stepGrenade, stepTomato } from './combat.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // Réglages privés : fichier .env en local (jamais envoyé sur GitHub), variables d'environnement sur Render.
@@ -138,6 +138,8 @@ let grenades = [];
 let rockets = [];
 const ruins = new Map(); // mur détruit (numéro de case) -> heure de reconstruction
 let tomatoes = [];
+const holes = new Map(); // morceau d'immeuble détruit -> heure de réparation
+let replanAt = 0; // prochain recalcul du chemin des bots, après un changement de l'immeuble
 const heli = { pilot: null, deadUntil: 0, nextShot: 0 };
 const resetHeli = () => Object.assign(heli, HOME, { pitch: 0, roll: 0, vy: 0, hp: HELI.hp, deadUntil: 0, pilot: null, emptySince: 0 });
 resetHeli();
@@ -169,7 +171,7 @@ function spawn(ws, p) {
   const now = Date.now();
   leaveVehicle(p);
   Object.assign(p, farSpawn([...bots, ...hunters].filter((b) => !b.deadUntil)), {
-    hunted: false,
+    hunted: false, raid: null,
     alive: true, killer: null, since: now, safeUntil: now + SAFE_MS, hp: PLAYER_HP, weapon: null, nextShot: 0,
     ammo: Object.fromEntries(ORDER.map((w) => [w, WEAPONS[w].melee ? 1 : 0])), downAt: 0, down: false, flatUntil: 0,
   });
@@ -179,7 +181,8 @@ function spawn(ws, p) {
 // ---------- Combat ----------
 const playerBody = (p, at = p) => ({ x: at.x, y: at.y, z: at.z, r: 0.5, h: isFlat(p, Date.now()) ? 0.4 : 1.8, player: p });
 const botBody = (b, at = b) => ({ x: at.x, y: at.y, z: at.z, r: b.target ? 1 : 1.3, h: b.target ? 3 : 4, bot: b });
-const canCatch = (p, now) => p.alive && now > p.safeUntil;
+// p.god : commande godmod, invisible pour les bots et invincible
+const canCatch = (p, now) => p.alive && !p.god && !p.raid && now > p.safeUntil; // p.raid : dans le ciel, hors d'atteinte
 const canHurt = (p, now) => canCatch(p, now) && heli.pilot !== p; // le pilote est protégé par son hélico
 
 // Cibles possibles, éventuellement à leurs positions d'un instant passé.
@@ -218,13 +221,14 @@ function hurt(target, damage, by, now) {
   const { player, bot } = target;
   let killed = false;
   if (player) {
-    if (!player.alive) return;
+    if (!player.alive || player.god) return;
     player.hp -= damage;
     killed = player.hp <= 0;
     send(player.ws, { type: 'hurt' });
     if (killed) {
       player.hp = 0;
       if (player === by) killPlayer(player, now, { type: 'killed', by: null });
+      else if (by.raid) killPlayer(player, now, { type: 'killed', by: by.name, raid: true }); // tueur dans le ciel : pas de tomates
       else killPlayer(player, now, { type: 'killed', by: by.name, byId: by.id }, by);
     }
   } else {
@@ -245,11 +249,16 @@ function hurt(target, damage, by, now) {
 
 const sendPurse = (p) => send(p.ws, { type: 'purse', coins: p.coins, boots: p.boots });
 
+// size : taille à l'écran, sans effet sur les dégâts.
+const boom = (at, size) => broadcast({ type: 'boom', x: round(at.x), y: round(at.y), z: round(at.z), size });
+
 // Dégâts autour d'une explosion. Les véhicules ont plusieurs zones : seule la plus touchée compte.
-function explode(at, { radius, damage, self = Infinity }, targets, by, now) {
+// lethal : dégâts entiers dans tout le rayon.
+function explode(at, { radius, damage, self = Infinity, lethal = false }, targets, by, now) {
   const vehicles = new Map(); // hélico ou voiture -> [zone, dégâts]
   for (const c of targets) {
-    const d = blastDamage(at, c, radius, damage);
+    let d = blastDamage(at, c, radius, damage);
+    if (lethal && d > 0) d = damage;
     const key = c.car ?? (c.heli && heli);
     if (!key) hurt(c, c.player === by ? Math.min(d, self) : d, by, now);
     else if (d > (vehicles.get(key)?.[1] ?? 0)) vehicles.set(key, [c, d]);
@@ -294,7 +303,7 @@ function buyBoots(p) {
 }
 
 function hurtCar(car, damage, by, now) {
-  if (!cars.includes(car)) return;
+  if (!cars.includes(car) || car.driver?.god) return;
   const { driver } = car;
   car.hp = Math.max(0, car.hp - damage);
   if (driver) send(driver.ws, { type: 'hurt' });
@@ -303,7 +312,7 @@ function hurtCar(car, damage, by, now) {
   cars = cars.filter((c) => c !== car);
   car.driver = null;
   const at = { x: car.x, y: car.y + 1, z: car.z };
-  broadcast({ type: 'boom', x: round(at.x), y: round(at.y), z: round(at.z) });
+  boom(at, 1.5);
   broadcast({ type: 'wreck', by: by.name });
   if (driver?.alive) hurt(playerBody(driver), PLAYER_HP, by, now);
   explode(at, CAR.blast, bodies(now), by, now);
@@ -380,14 +389,14 @@ function moveCar(car, m) {
 // Un joueur en vie depuis 100 secondes en reçoit un, dans une explosion (sans dégâts).
 function landHunter(b) {
   Object.assign(b, nearSpawn(b.target), { hp: BOT_HP, deadUntil: 0, goal: null, wait: 0, hop: null });
-  broadcast({ type: 'boom', x: round(b.x), y: round(b.y + 1), z: round(b.z) });
+  boom({ ...b, y: b.y + 1 }, 1.2);
   send(b.target.ws, { type: 'hunted' });
 }
 function updateHunters(dt, now) {
   // Il disparaît avec sa cible, et revient comme un nextbot s'il est tué.
-  hunters = hunters.filter((b) => b.target.alive && players.has(b.target.ws));
+  hunters = hunters.filter((b) => b.target.alive && !b.target.god && players.has(b.target.ws));
   for (const p of players.values()) {
-    if (!p.alive || p.hunted || now - p.since < HUNT.after) continue;
+    if (!p.alive || p.god || p.hunted || now - p.since < HUNT.after) continue;
     p.hunted = true;
     const b = { id: nextId++, name: 'Amongus', speed: HUNT.speed, target: p };
     hunters.push(b);
@@ -410,12 +419,53 @@ function buyNuke(p) {
   nuke = { by: p, at: Date.now() + NUKE.delay };
   broadcast({ type: 'nuke', by: p.name, id: p.id, ms: NUKE.delay });
 }
-// Fin du compte à rebours : la partie se met en pause et tout le monde regarde la bombe tomber.
+
+// ---------- Tir depuis les airs ----------
+// L'acheteur quitte le sol : il voit toute la map et lâche ses missiles où il clique.
+function buyRaid(p) {
+  const now = Date.now();
+  if (!atVendor(p) || p.down || heli.pilot === p || carOf(p)) return;
+  if (nuke) return send(p.ws, { type: 'note', text: 'Pas de vol pendant une alerte nucléaire' });
+  if (p.coins < RAID_PRICE) return send(p.ws, { type: 'note', text: `Il te manque ${gems(RAID_PRICE - p.coins)} pour le tir depuis les airs` });
+  p.coins -= RAID_PRICE;
+  p.weapon = null;
+  p.raid = { left: RAID.missiles, until: now + RAID.time, next: 0, end: 0 };
+  sendPurse(p);
+  send(p.ws, { type: 'raid', on: true, left: RAID.missiles, ms: RAID.time });
+  broadcast({ type: 'raider', by: p.name, id: p.id });
+}
+function dropMissile(p, m) {
+  const now = Date.now(), { raid } = p;
+  if (!raid.left || now < raid.next - 150 || ![m.x, m.z].every(Number.isFinite)) return;
+  raid.next = now + RAID.cooldown;
+  raid.left--;
+  rockets.push({ ...createMissile(m.x, m.z), id: nextId++, by: p, raid: true });
+  send(p.ws, { type: 'raid', left: raid.left });
+}
+// Retour au sol, là où il était, avec la même protection qu'en apparaissant.
+function endRaid(p, now) {
+  p.raid = null;
+  p.safeUntil = now + SAFE_MS;
+  send(p.ws, { type: 'raid', on: false, x: p.x, y: p.y, z: p.z });
+}
+function updateRaids(dt, now) {
+  for (const p of players.values()) {
+    if (!p.raid) continue;
+    p.since += dt * 1000; // à l'abri : son temps de survie est en pause
+    if (now >= p.raid.until) p.raid.left = 0;
+    if (p.raid.left || rockets.some((g) => g.raid && g.by === p)) continue;
+    p.raid.end ||= now + RAID.linger;
+    if (now >= p.raid.end) endRaid(p, now);
+  }
+}
+
+// Fin du compte à rebours de la nuke : la partie se met en pause et tout le monde regarde la bombe tomber.
 function updateNuke(now, dt) {
   if (nuke && now >= nuke.at) {
     scene = { by: nuke.by, impact: now + NUKE.impact, end: now + NUKE.scene };
     nuke = null;
     grenades = []; rockets = []; tomatoes = [];
+    for (const p of players.values()) if (p.raid) endRaid(p, now);
     broadcast({ type: 'nuked', by: scene.by.name });
   }
   if (!scene) return;
@@ -427,7 +477,7 @@ function updateNuke(now, dt) {
 // Ces kills comptent au score mais ne rapportent pas de gemmes.
 function strike({ by, end }, now) {
   for (const p of players.values()) {
-    if (p === by || !p.alive) continue;
+    if (p === by || p.god || !p.alive) continue;
     p.hp = 0;
     by.kills++;
     killPlayer(p, now, { type: 'killed', by: by.name, nuke: true });
@@ -451,6 +501,7 @@ function strike({ by, end }, now) {
 }
 function raise(now) {
   if (!razed || now < raiseAt) return;
+  mendAll(); // l'immeuble revient entier
   raiseBuildings();
   if (heli.deadUntil) heli.deadUntil = Math.max(heli.deadUntil, now + 6000); // il attend que son toit soit remonté
   for (const b of [...bots, ...hunters]) b.hop = null;
@@ -516,7 +567,7 @@ function leaveHeli(p) {
 }
 
 function hurtHeli(damage, by, now) {
-  if (heli.deadUntil) return;
+  if (heli.deadUntil || heli.pilot?.god) return;
   const { pilot } = heli;
   heli.hp = Math.max(0, heli.hp - damage);
   if (pilot) send(pilot.ws, { type: 'hurt' });
@@ -524,7 +575,7 @@ function hurtHeli(damage, by, now) {
   if (heli.hp) return;
   heli.deadUntil = now + HELI.respawn;
   heli.pilot = null;
-  broadcast({ type: 'boom', x: round(heli.x), y: round(heli.y + 1.2), z: round(heli.z) });
+  boom({ ...heli, y: heli.y + 1.2 }, 2);
   broadcast({ type: 'crash', by: by.name });
   if (pilot?.alive) hurt(playerBody(pilot), PLAYER_HP, by, now);
   const at = { x: heli.x, y: heli.y + 1.2, z: heli.z };
@@ -649,25 +700,26 @@ function updateGrenades(dt, now) {
   grenades = grenades.filter((g) => {
     const targets = bodies(now);
     if (!stepGrenade(g, dt, targets.filter((c) => c.player !== g.by || g.age > 0.4))) return true;
-    broadcast({ type: 'boom', x: round(g.x), y: round(g.y), z: round(g.z) });
+    boom(g, 1);
     explode(g, WEAPONS.launcher, targets, g.by, now);
     return false;
   });
 }
 
 function updateRockets(dt, now) {
-  const { rpg } = WEAPONS;
   rockets = rockets.filter((g) => {
+    const rpg = g.raid ? { ...RAID, lethal: true } : WEAPONS.rpg;
     const targets = bodies(now);
     if (!stepRocket(g, dt, targets.filter((c) => c.player !== g.by))) return true;
-    broadcast({ type: 'boom', x: round(g.x), y: round(g.y), z: round(g.z) });
+    boom(g, g.raid ? 2.2 : 1.4);
     // Qui est propulsé : calculé avant que les murs tombent, comme les dégâts.
-    const pushed = [...players.values()].filter((p) => p.alive && !p.down && !isFlat(p, now) && heli.pilot !== p && !carOf(p) && blastDamage(g, playerBody(p), rpg.radius, 100) > 0);
+    const pushed = g.raid ? [] : [...players.values()].filter((p) => p.alive && !p.down && !isFlat(p, now) && heli.pilot !== p && !carOf(p) && blastDamage(g, playerBody(p), rpg.radius, 100) > 0);
     explode(g, rpg, targets, g.by, now);
     for (const p of pushed) {
       const v = p.alive && blastPush(g, p, rpg);
       if (v) send(p.ws, { type: 'blast', ...v });
     }
+    if (g.raid && !razed) smash(piecesNear(g, RAID.breach), now); // seuls les missiles du ciel percent l'immeuble
     const walls = g.y < WALL_H + 1 ? wallsNear(g.x, g.z, rpg.hole) : [];
     for (const cell of walls) { openWall(cell); ruins.set(cell, now + rpg.rebuild); }
     if (walls.length) broadcast(wallsMsg());
@@ -676,6 +728,46 @@ function updateRockets(dt, now) {
 }
 
 const wallsMsg = () => ({ type: 'walls', broken: [...ruins.keys()], razed });
+
+// ---------- Trous dans l'immeuble ----------
+const piecesMsg = () => ({ type: 'pieces', gone: [...holes.keys()] });
+floating(); // prépare le calcul au démarrage, pas en pleine partie
+function smash(ids, now) {
+  if (!ids.length) return;
+  setPieces(ids, true);
+  const loose = floating(); // ce qui ne tient plus à rien tombe aussi
+  setPieces(loose, true);
+  for (const i of [...ids, ...loose]) holes.set(i, now + RAID.mend);
+  replanAt ||= now + 300;
+  broadcast(piecesMsg());
+}
+function mendAll() {
+  if (!holes.size) return;
+  setPieces(holes.keys(), false);
+  holes.clear();
+  replanAt = 0;
+  broadcast(piecesMsg());
+}
+// Répare l'immeuble, sauf là où quelqu'un ou un véhicule se trouve.
+function mend(now) {
+  if (razed) return;
+  const due = [...holes].filter(([, at]) => now >= at).map(([i]) => i);
+  if (due.length) {
+    const around = [[heli, 3.5, 3.5], ...cars.map((c) => [c, 3, 2.5]), ...[...bots, ...hunters].filter((b) => !b.deadUntil).map((b) => [b, 1.6, 4]),
+      ...[...players.values()].filter((p) => p.alive).map((p) => [p, 0.8, 2.2])];
+    const free = due.filter((i) => {
+      const b = PIECES[i];
+      return !around.some(([o, r, h]) => o.x > b.x0 - r && o.x < b.x1 + r && o.z > b.z0 - r && o.z < b.z1 + r && o.y + h > b.y0 && o.y < b.y1 - 0.05);
+    });
+    if (free.length) {
+      setPieces(free, false);
+      for (const i of free) holes.delete(i);
+      replanAt ||= now + 300;
+      broadcast(piecesMsg());
+    }
+  }
+  if (replanAt && now >= replanAt) { replanAt = 0; replan(); }
+}
 
 // Reconstruit les murs, sauf si quelqu'un ou un véhicule s'y trouve : on attend alors qu'il parte.
 function rebuildWalls(now) {
@@ -691,7 +783,7 @@ function rebuildWalls(now) {
 // Un mort lance une tomate sur son tueur, depuis la caméra qui le suit.
 function throwTomato(p, m) {
   const now = Date.now(), k = p.killer;
-  if (!k?.alive || now < p.nextTomato || ![m.x, m.y, m.z, m.yaw, m.pitch].every(Number.isFinite)) return;
+  if (!k?.alive || k.raid || now < p.nextTomato || ![m.x, m.y, m.z, m.yaw, m.pitch].every(Number.isFinite)) return;
   if (Math.hypot(m.x - k.x, m.y - k.y, m.z - k.z) > 8 || solid(m.x, m.y, m.z)) return;
   p.nextTomato = now + TOMATO_MS * 0.8;
   tomatoes.push({ ...createTomato(m, direction(m.yaw, m.pitch)), id: nextId++, by: p, target: k });
@@ -744,7 +836,14 @@ function consoleLogin(ws, given) {
   answer(ws.admin, ws.admin ? 'Connecté. Tape help pour voir les commandes.' : 'Mot de passe incorrect');
 }
 const COMMANDS = {
-  help: () => 'addmoney [nombre] : te donne des gemmes (50 par défaut)',
+  help: () => 'addmoney [nombre] : te donne des gemmes (50 par défaut) ; godmod : active ou coupe l’invincibilité',
+  // Les monstres l'ignorent et rien ne le blesse. Son temps de survie est en pause, pour ne pas fausser les scores.
+  godmod(p) {
+    p.god = !p.god;
+    if (p.god) { p.hunted = false; p.flatUntil = 0; }
+    send(p.ws, { type: 'god', on: p.god });
+    return p.god ? 'Godmod activé : les monstres t’ignorent et tu ne prends plus de dégâts' : 'Godmod désactivé';
+  },
   addmoney(p, arg = '50') {
     const n = Number(arg);
     if (!Number.isInteger(n) || n < 1 || n > 9999) return 'Utilisation : addmoney 50 (entre 1 et 9999)';
@@ -769,6 +868,7 @@ wss.on('connection', (ws) => {
   send(ws, { type: 'hello', version: VERSION });
   send(ws, botsMsg());
   send(ws, wallsMsg());
+  send(ws, piecesMsg());
   send(ws, namesMsg());
 
   ws.on('message', (raw) => {
@@ -777,7 +877,7 @@ wss.on('connection', (ws) => {
     const p = players.get(ws);
     if (m?.type === 'join' && !p) {
       if (players.size >= MAX_PLAYERS) return send(ws, { type: 'full' });
-      const np = { id: nextId++, name: String(m.name ?? '').trim().slice(0, 16) || 'Joueur', yaw: 0, best: 0, kills: 0, coins: 0, boots: false, ws };
+      const np = { id: nextId++, name: String(m.name ?? '').trim().slice(0, 16) || 'Joueur', yaw: 0, best: 0, kills: 0, coins: 0, boots: false, god: false, ws };
       players.set(ws, np);
       send(ws, { type: 'welcome', id: np.id });
       sendPurse(np);
@@ -792,6 +892,10 @@ wss.on('connection', (ws) => {
     } else if (p && scene) { // cinématique : personne ne bouge
     } else if (p && isFlat(p, Date.now())) { // aplati : il ne peut rien faire
       if (m?.type === 'move' && Number.isFinite(m.y)) p.y = Math.min(p.y, Math.max(0, m.y));
+    } else if (p?.raid) { // dans le ciel : il ne peut que bombarder
+      if (m?.type === 'missile') dropMissile(p, m);
+    } else if (m?.type === 'raid' && p?.alive) {
+      buyRaid(p);
     } else if (m?.type === 'board' && p?.alive) {
       board(p);
     } else if (m?.type === 'order' && p?.alive) {
@@ -839,6 +943,7 @@ wss.on('connection', (ws) => {
 function simulate(now, dt) {
   raise(now);
   rebuildWalls(now);
+  mend(now);
   for (const b of bots) {
     if (b.deadUntil && now > b.deadUntil) {
       Object.assign(b, farSpawn([...players.values()]), { hp: BOT_HP, deadUntil: 0, goal: null, wait: 0, hop: null });
@@ -853,6 +958,7 @@ function simulate(now, dt) {
   updatePlane(dt, now);
   updateGrenades(dt, now);
   updateRockets(dt, now);
+  updateRaids(dt, now);
   updateTomatoes(dt);
   updateHeli(dt, now);
   updateCars(dt, now);
@@ -860,10 +966,11 @@ function simulate(now, dt) {
 
   for (const [ws, p] of players) {
     if (p.alive) {
+      if (p.god && !p.raid) p.since += dt * 1000;
       p.best = Math.max(p.best, now - p.since);
       const flying = heli.pilot === p;
-      if (!flying && !carOf(p)) { updatePickups(p, now); takeDrop(p); }
-      const hit = prey.includes(p) && [...bots, ...hunters].find((b) => !b.deadUntil && (!b.target || b.target === p) && Math.hypot(b.x - p.x, b.z - p.z) < (flying ? 2.6 : CATCH_DIST) && Math.abs(b.y - p.y) < CATCH_HEIGHT);
+      if (!flying && !p.raid && !carOf(p)) { updatePickups(p, now); takeDrop(p); }
+      const hit = prey.includes(p) && !p.raid && [...bots, ...hunters].find((b) => !b.deadUntil && (!b.target || b.target === p) && Math.hypot(b.x - p.x, b.z - p.z) < (flying ? 2.6 : CATCH_DIST) && Math.abs(b.y - p.y) < CATCH_HEIGHT);
       if (hit) killPlayer(p, now, { type: 'caught', bot: hit.id, hunter: !!hit.target });
     } else if (now >= p.respawnAt) {
       spawn(ws, p);
@@ -877,6 +984,7 @@ setInterval(() => {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (!players.size) {
+    if (holes.size) { mendAll(); replan(); }
     if (ruins.size) {
       if (razed) raiseBuildings();
       for (const cell of ruins.keys()) closeWall(cell);
@@ -903,13 +1011,13 @@ setInterval(() => {
   broadcast({
     type: 'state',
     t: now,
-    p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? (isFlat(p, now) ? 3 : p.down ? 2 : 1) : 0, p.alive ? now - p.since : 0, p.best,
+    p: [...players.values()].map((p) => [p.id, r(p.x), r(p.y), r(p.z), r(p.yaw), p.alive ? (p.raid ? 4 : isFlat(p, now) ? 3 : p.down ? 2 : 1) : 0, p.alive ? now - p.since : 0, p.best,
       p.hp, p.kills, ORDER.indexOf(p.weapon), p.boots ? 1 : 0]),
     b: bots.map((b) => [b.id, r(b.x), r(b.y), r(b.z), b.deadUntil ? 0 : b.hp]),
     a: hunters.map((b) => [b.id, r(b.x), r(b.y), r(b.z), b.deadUntil ? 0 : b.hp, b.target.id]),
     d: drops.map((d) => [d.id, r(d.x), r(d.y), r(d.z)]),
     g: [...grenades, ...tomatoes].map((g) => [g.id, r(g.x), r(g.y), r(g.z), tomatoes.includes(g) ? 1 : 0])
-      .concat(rockets.map((g) => [g.id, r(g.x), r(g.y), r(g.z), 2])),
+      .concat(rockets.map((g) => [g.id, r(g.x), r(g.y), r(g.z), g.raid ? 3 : 2])),
     h: [r(heli.x), r(heli.y), r(heli.z), r(heli.yaw), r(heli.pitch), r(heli.roll), heli.deadUntil ? 0 : heli.hp, heli.pilot?.id ?? 0],
     c: cars.map((c) => [c.id, r(c.x), r(c.y), r(c.z), r(c.yaw), r(c.v), r(c.steer), c.driver?.id ?? 0, c.hp]),
     k: pickups.map((k) => (now >= k.readyAt ? 1 : 0)),

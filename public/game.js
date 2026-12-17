@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {
-  BOXES, BUILDING, BUILDING_H, CELL, COLS, CRATE_H, FLOORS, GRID, HELIPAD, RAMPS, ROWS, SIZE_X, SIZE_Z, WALL_H,
+  BOXES, BUILDING, BUILDING_H, CELL, COLS, CRATE_H, FLOORS, GRID, HELIPAD, PIECES, RAMPS, ROWS, SIZE_X, SIZE_Z, WALL_H,
   center, evict, razed, solid, toCell,
 } from './map.js';
 import { BOT_HP, EYE, ORDER, PLAYER_HP, WEAPONS } from './weapons.js';
@@ -10,11 +10,12 @@ import { HELI, HOME, heliFloor, stepHeli } from './heli.js';
 import { CAR, VENDOR, nudge, stepCar } from './car.js';
 import { BOOTS } from './shop.js';
 import { createShop } from './boutique.js';
-import { PLANE } from './events.js';
-import { createDestruction } from './destruction.js';
+import { PLANE, RAID } from './events.js';
+import { createSky } from './raid.js';
+import { createDestruction, makeBomb } from './destruction.js';
 import { createVendor, hunterPortrait, makeBoots, makeCar, makeDrop, makeHunter, makePlane } from './models.js';
 import { makeHelicopter } from './helicopter.js';
-import { canvasTexture, mergeBoxes, speckle } from './draw.js';
+import { canvasTexture, hideBox, mergeBoxes, speckle } from './draw.js';
 import { makeTomato } from './tomato.js';
 import { buildKebab } from './kebab.js';
 import { createEffects, createPickups, createSounds, makeBar, makeRocket, makeStain, makeWeapon } from './arsenal.js';
@@ -84,6 +85,13 @@ const crates = addBoxes('c', CRATE_H, crateTex);
 
 // ---------- Immeuble ----------
 const padLights = [];
+const pieceViews = []; // numéro de morceau -> { mesh, i } : où il est dessiné
+const fixtures = []; // { object, piece } : lampes et objets posés sur un morceau, qui disparaissent avec lui
+let hidePadTile = null;
+const fix = (object, x, y, z) => {
+  const piece = PIECES.findIndex((b) => x >= b.x0 && x < b.x1 && z >= b.z0 && z < b.z1 && y >= b.y0 && y < b.y1);
+  if (piece >= 0) fixtures.push({ object, piece });
+};
 const tower = new THREE.Group(), shopGroup = new THREE.Group(); // l'immeuble et le kebab s'effondrent d'un bloc
 scene.add(tower, shopGroup);
 {
@@ -121,7 +129,11 @@ scene.add(tower, shopGroup);
     step: [lambert({ color: 0x8b857b }), lambert({ color: 0xb3ada1 }), cream],
   };
 
-  for (const kind of Object.keys(looks).filter((k) => k !== 'step')) mergeBoxes(tower, BOXES.filter((b) => b.kind === kind), looks[kind]);
+  for (const kind of Object.keys(looks).filter((k) => k !== 'step')) {
+    const ids = PIECES.flatMap((b, i) => (b.kind === kind ? [i] : []));
+    const mesh = mergeBoxes(tower, ids.map((i) => PIECES[i]), looks[kind]);
+    ids.forEach((id, i) => { pieceViews[id] = { mesh, i }; });
+  }
 
   // Marches : on glisse sur une pente, mais on voit un escalier.
   const STEPS = 16;
@@ -153,6 +165,7 @@ scene.add(tower, shopGroup);
       const lamp = new THREE.Mesh(lampGeo, lampMat);
       lamp.position.set(x, y, z);
       tower.add(lamp);
+      fix(lamp, x, y + .1, z);
     }
   }
 
@@ -166,11 +179,18 @@ scene.add(tower, shopGroup);
     g.fillRect(340, 310, 80, 404); g.fillRect(604, 310, 80, 404); g.fillRect(400, 472, 224, 80);
   });
   const { x: px, z: pz, size, y: py } = HELIPAD;
-  const deck = new THREE.Mesh(new THREE.PlaneGeometry(size, size), lambert({ map: marks }));
+  const deck = new THREE.Mesh(new THREE.PlaneGeometry(size, size, size / 2, size / 2), lambert({ map: marks }));
   deck.rotation.x = -Math.PI / 2;
   deck.position.set(px, py + .02, pz);
   deck.receiveShadow = true;
   tower.add(deck);
+  // Le marquage est découpé comme les morceaux du dessous, par carrés de 2 m.
+  const quads = deck.geometry.index, full = quads.array.slice();
+  hidePadTile = (b, hidden) => {
+    const at = (Math.round((b.z0 - pz + size / 2) / 2) * (size / 2) + Math.round((b.x0 - px + size / 2) / 2)) * 6;
+    for (let i = at; i < at + 6; i++) quads.array[i] = hidden ? 0 : full[i];
+    quads.needsUpdate = true;
+  };
   const bulb = new THREE.SphereGeometry(.14, 12, 8);
   for (let i = 0; i < 16; i++) {
     const side = Math.floor(i / 4), t = (i % 4) / 4 * size - size / 2, e = size / 2 - .25;
@@ -178,11 +198,13 @@ scene.add(tower, shopGroup);
     const light = new THREE.Mesh(bulb, new THREE.MeshBasicMaterial());
     light.position.set(px + Math.max(-e, Math.min(e, lx)), py + .08, pz + Math.max(-e, Math.min(e, lz)));
     tower.add(light);
+    fix(light, light.position.x, py - .1, light.position.z);
     padLights.push(light.material);
   }
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, 4, 8), lambert({ color: 0xe8e8e8 }));
   pole.position.set(x1 - .25, BUILDING_H + 3, z0 + .25);
   tower.add(pole);
+  fix(pole, x1 - .25, BUILDING_H + .5, z0 + .25);
   for (let i = 0; i < 5; i++) {
     const r = .42 - i * .05;
     const ring = new THREE.Mesh(new THREE.CylinderGeometry(r - .05, r, .5, 14, 1, true),
@@ -190,6 +212,7 @@ scene.add(tower, shopGroup);
     ring.rotation.z = Math.PI / 2 + .15;
     ring.position.set(x1 - .6 - i * .49, BUILDING_H + 4.8 - i * .075, z0 + .25);
     tower.add(ring);
+    fix(ring, x1 - .25, BUILDING_H + .5, z0 + .25);
   }
 }
 const kebab = buildKebab(shopGroup), vendor = createVendor(scene);
@@ -227,6 +250,25 @@ function syncWalls(m) {
     if (joined) addFeed('La map se reconstruit');
     evict(flying ?? driving ?? me); // personne sous l'immeuble qui ressort de terre
   }
+  if (me.alive && !flying && !driving) unstick(me);
+}
+
+// Trous dans l'immeuble : gone est la liste complète des morceaux manquants.
+const RUBBLE = { brick: 0x9c5f49, plaster: 0xc2b59f, slab: 0x8f8a80, shed: 0x8d5643, rail: 0x3d4650, edge: 0x6b6a67, vent: 0xa9adb0, pad: 0x54585c };
+function syncPieces({ gone }) {
+  const now = new Set(gone), changed = PIECES.flatMap((b, i) => (b.gone !== now.has(i) ? [i] : []));
+  const fell = changed.filter((i) => now.has(i));
+  for (const i of changed) {
+    const b = PIECES[i], { mesh, i: n } = pieceViews[i];
+    b.gone = now.has(i);
+    hideBox(mesh, n, b.gone);
+    if (b.kind === 'pad') hidePadTile(b, b.gone);
+  }
+  if (!changed.length) return;
+  for (const f of fixtures) f.object.visible = !PIECES[f.piece].gone;
+  sun.shadow.needsUpdate = true;
+  if (!joined) return;
+  if (fell.length < 150) for (const i of fell) effects.crumble(PIECES[i], RUBBLE[PIECES[i].kind], Math.max(1, Math.min(5, Math.round(60 / fell.length))));
   if (me.alive && !flying && !driving) unstick(me);
 }
 
@@ -334,6 +376,50 @@ function closeShop() {
   if (!menuOpen) lockPointer(); // si le navigateur refuse, un clic dans le jeu suffit
 }
 
+// ---------- Tir depuis les airs ----------
+let raid = null; // pendant le vol : { left, until }, la souris est libre
+const sky = createSky({ scene, camera });
+const missile = makeBomb();
+missile.scale.setScalar(0.35);
+function startRaid(m) {
+  const now = performance.now();
+  raid = { left: m.left, until: now + m.ms };
+  talking = firing = aiming = false;
+  closeShop();
+  keys.clear();
+  equip(null);
+  if (document.pointerLockElement) document.exitPointerLock();
+  sky.start(now, me);
+  destruction.outskirts(true);
+  document.body.classList.add('raiding');
+  $('raid').hidden = false;
+  showMissiles();
+}
+function stopRaid() {
+  if (!raid) return;
+  raid = null;
+  sky.stop();
+  destruction.outskirts(false);
+  document.body.classList.remove('raiding');
+  $('raid').hidden = true;
+  if (!menuOpen && !chatting && !consoleOpen) lockPointer();
+}
+function showMissiles() {
+  $('missiles').replaceChildren(...Array.from({ length: RAID.missiles }, (_, i) => {
+    const el = document.createElement('i');
+    el.classList.toggle('used', i >= raid.left);
+    return el;
+  }));
+  $('missiles').setAttribute('aria-label', `Missiles restants : ${raid.left}`);
+}
+function updateRaid(now) {
+  const list = [...others].filter(([, o]) => o.alive && o.alive !== 4);
+  sky.update(now, list.map(([id, o]) => ({ id, name: names.get(id) ?? 'Joueur', color: playerColor(id).getStyle(), at: o.group.position })), raid.left > 0);
+  const left = Math.max(0, Math.ceil((raid.until - now) / 1000));
+  const text = raid.left && left ? `Clique sur la map pour bombarder, ${left} s` : 'Retour au sol…';
+  if ($('raidText').textContent !== text) $('raidText').textContent = text;
+}
+
 function syncCars(list) {
   const ids = new Set(list.map((c) => c[0]));
   for (const [id, c] of cars) if (!ids.has(id)) {
@@ -413,7 +499,7 @@ function nearCar() {
 
 // Touche E : sortir du véhicule, sinon ce qu'il y a de plus proche.
 function interact() {
-  if (flattened()) return;
+  if (raid || flattened()) return;
   if (flying) send({ type: 'board' });
   else if (driving) send({ type: 'car' });
   else if (nearVendor()) talking = !talking;
@@ -421,11 +507,11 @@ function interact() {
   else if (nearCar()) send({ type: 'car', id: nearCar() });
 }
 function updatePrompt() {
-  const free = joined && me.alive && !flying && !driving && !flattened();
+  const free = joined && me.alive && !raid && !flying && !driving && !flattened();
   if (!free || !nearVendor() || destruction.watching) { talking = false; closeShop(); }
   if (shopping) shop.update(stock());
   $('talk').hidden = !talking;
-  const text = !joined || !me.alive || talking || shopping || flattened() ? ''
+  const text = !joined || !me.alive || raid || talking || shopping || flattened() ? ''
     : flying ? 'Espace : monter, Maj : descendre, E : sortir'
     : driving ? 'Espace : freiner, E : descendre'
     : nearVendor() ? 'E : parler au patron'
@@ -687,6 +773,17 @@ function updateHunters(now, k) {
   return near;
 }
 
+let shake = 0; // secousse de la caméra près d'une explosion, de 0 à 1
+function shakeCamera(dt) {
+  shake *= Math.exp(-4.5 * dt);
+  if (shake < 0.01 || destruction.watching || raid) return;
+  const jolt = (n) => (Math.random() - 0.5) * n * shake;
+  camera.position.y += jolt(0.35);
+  camera.rotation.x += jolt(0.07);
+  camera.rotation.y += jolt(0.07);
+  camera.rotation.z += jolt(0.1);
+}
+
 let alertUntil = 0, nuke = null; // nuke : { by, at, beep } pendant le compte à rebours
 function showAlert(text, ms) {
   $('alert').textContent = text;
@@ -743,7 +840,7 @@ const scoped = () => aiming && me.alive && !!WEAPONS[weapon]?.zoom && !menuOpen 
 // Plus on zoome, plus la souris est lente.
 const look = () => 0.0022 * (camera.fov / FOV);
 function updateScope() {
-  if (destruction.watching) return;
+  if (destruction.watching || raid) return;
   const on = scoped(), fov = on ? WEAPONS[weapon].zoom : FOV;
   $('scope').hidden = !on;
   $('cross').hidden = on;
@@ -795,7 +892,7 @@ function addChat({ id, name, text }) {
 }
 
 // ---------- Console admin (touche ²) ----------
-let consoleOpen = false, admin = false;
+let consoleOpen = false, admin = false, god = false;
 const isConsoleKey = (e) => e.code === 'Backquote' || e.key === '²';
 function openConsole() {
   consoleOpen = true;
@@ -929,7 +1026,7 @@ function addStain() {
 }
 
 function equip(type) {
-  weapon = type && !flying && !driving && ammo[type] > 0 ? type : null;
+  weapon = type && !raid && !flying && !driving && ammo[type] > 0 ? type : null;
   for (const t of ORDER) viewModels[t].visible = t === weapon;
   showAmmo();
 }
@@ -976,8 +1073,10 @@ function connect() {
   };
   ws.onclose = () => {
     setAdmin(false);
+    handlers.god({ on: false });
     destruction.stop();
     nuke = null;
+    stopRaid();
     me.alive = false;
     flying = driving = null;
     equip(null);
@@ -1024,6 +1123,23 @@ const handlers = {
       equip(owned()[0] ?? null);
     }
   },
+  raid(m) {
+    if (m.on) return startRaid(m);
+    if (!raid) return;
+    if (m.on === undefined) {
+      raid.left = m.left;
+      showMissiles();
+      return sounds.here('rpg');
+    }
+    stopRaid();
+    Object.assign(me, { x: m.x, y: m.y, z: m.z, vy: 0, grounded: false });
+    equip(owned()[0] ?? null);
+  },
+  raider(m) {
+    if (!joined || m.id === me.id) return;
+    showAlert(`${m.by} bombarde depuis le ciel !`, 4000);
+    sounds.here('siren');
+  },
   note(m) { addFeed(m.text); },
   bump(m) { if (driving) nudge(driving, m.px, m.pz); },
   clang(m) { if (joined) sounds.at('clang', new THREE.Vector3(m.x, m.y, m.z)); },
@@ -1050,6 +1166,7 @@ const handlers = {
     }
   },
   spawn(m) {
+    stopRaid();
     flying = driving = null;
     Object.assign(me, { x: m.x, y: m.y, z: m.z, vy: 0, fly: null, pitch: 0, alive: true, stamina: 1, tired: false });
     me.yaw = openYaw(m.x, m.z);
@@ -1070,6 +1187,10 @@ const handlers = {
       addFeed(`${WEAPONS[m.got].name} ramassé`);
     }
     equip(weapon && weapon !== 'book' && ammo[weapon] > 0 ? weapon : m.got ?? owned()[0] ?? null);
+  },
+  god(m) {
+    god = m.on;
+    $('god').hidden = !god;
   },
   console(m) {
     if (m.ok !== admin) setAdmin(m.ok);
@@ -1111,6 +1232,7 @@ const handlers = {
     if (mine) sounds.here('squash'); else if (o) sounds.at('squash', o.group.position);
   },
   walls: syncWalls,
+  pieces: syncPieces,
   blast(m) { if (me.alive && !flying && !driving && !thrown() && !flattened()) launch(me, m, me.speed); },
   shot(m) {
     if (!joined) return;
@@ -1152,8 +1274,12 @@ const handlers = {
   },
   boom(m) {
     const at = new THREE.Vector3(m.x, m.y, m.z);
-    effects.boom(at);
-    if (joined) sounds.at('boom', at);
+    effects.boom(at, m.size);
+    if (!joined) return;
+    for (const name of m.size > 1.2 ? ['boom', 'rumble'] : ['boom']) {
+      if (raid) sounds.here(name); else sounds.at(name, at); // du ciel, un son situé serait trop loin
+    }
+    shake = Math.min(1, shake + m.size * Math.max(0, 1 - camera.position.distanceTo(at) / (28 * m.size)));
   },
   hurt() { pulse('pain', 0.45, 300); },
   hit(m) {
@@ -1166,9 +1292,10 @@ const handlers = {
     flying = driving = null;
     equip(null);
     showHealth(0);
-    if (m.by && !m.nuke) return startRevenge(m);
+    if (m.by && !m.nuke && !m.raid) return startRevenge(m);
     $('scareImg').hidden = true;
-    $('scareText').textContent = m.nuke ? `La nuke de ${m.by} t’a rasé après ${(m.time / 1000).toFixed(1)} s` : `Tu t’es fait sauter toi-même après ${(m.time / 1000).toFixed(1)} s`;
+    const how = m.nuke ? `La nuke de ${m.by} t’a rasé` : m.raid ? `Un missile de ${m.by} t’est tombé dessus` : 'Tu t’es fait sauter toi-même';
+    $('scareText').textContent = `${how} après ${(m.time / 1000).toFixed(1)} s`;
     $('scare').hidden = false;
   },
   caught(m) {
@@ -1218,10 +1345,10 @@ const handlers = {
     }
     const flying = new Set(m.g.map((g) => g[0]));
     for (const [id, mesh] of grenades) if (!flying.has(id)) { scene.remove(mesh); grenades.delete(id); }
-    for (const [id, x, y, z, kind] of m.g) { // 0 : grenade, 1 : tomate, 2 : roquette
+    for (const [id, x, y, z, kind] of m.g) { // 0 : grenade, 1 : tomate, 2 : roquette, 3 : missile
       let mesh = grenades.get(id);
       if (!mesh) {
-        mesh = kind === 2 ? makeRocket() : kind ? makeTomato() : new THREE.Mesh(grenadeGeo, grenadeMat);
+        mesh = kind === 3 ? missile.clone() : kind === 2 ? makeRocket() : kind ? makeTomato() : new THREE.Mesh(grenadeGeo, grenadeMat);
         mesh.position.set(x, y, z);
         grenades.set(id, mesh);
         scene.add(mesh);
@@ -1231,6 +1358,7 @@ const handlers = {
         mesh.userData.rocket = true;
         if (mesh.userData.to && to.distanceTo(mesh.userData.to) > 0.1) mesh.lookAt(mesh.position.clone().add(to).sub(mesh.userData.to));
       }
+      if (kind === 3) mesh.userData.missile = true;
       mesh.userData.to = to;
     }
     for (const [id, x, y, z, yaw, alive, , , hp, , held, boots] of m.p) {
@@ -1238,7 +1366,7 @@ const handlers = {
       const o = others.get(id) ?? addOther(id);
       if (alive && !o.alive) { o.fresh = true; removeDoll(id); } // réapparition : pas de glissade
       Object.assign(o, { tx: x, ty: y, tz: z, yaw, alive });
-      o.group.visible = !!alive;
+      o.group.visible = !!alive && alive !== 4; // 4 : dans le ciel
       o.boots.visible = !!boots;
       o.bar.set(hp / PLAYER_HP);
       o.bar.group.visible = hp < PLAYER_HP;
@@ -1296,7 +1424,7 @@ const setVolume = () => { listener.setMasterVolume(Number($('volume').value)); s
 $('volume').oninput = setVolume;
 setVolume();
 
-const lockPointer = () => Promise.resolve($('view').requestPointerLock?.()).catch(() => {});
+const lockPointer = () => !raid && Promise.resolve($('view').requestPointerLock?.()).catch(() => {});
 function openMenu() {
   menuOpen = true;
   closeChat();
@@ -1326,7 +1454,7 @@ $('playForm').onsubmit = (e) => {
   lockPointer();
 };
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement || menuOpen || chatting || consoleOpen || shopping || performance.now() - chatClosedAt < 500) return;
+  if (document.pointerLockElement || menuOpen || chatting || consoleOpen || shopping || raid || performance.now() - chatClosedAt < 500) return;
   openMenu();
 });
 
@@ -1444,6 +1572,12 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => { keys.clear(); firing = aiming = false; });
 $('view').addEventListener('mousedown', (e) => {
+  if (raid) {
+    if (e.button !== 0 || menuOpen || !raid.left) return;
+    sky.point(e.clientX, e.clientY);
+    const { x, z } = sky.aim();
+    return send({ type: 'missile', x, z });
+  }
   if (e.button === 2 && !menuOpen) aiming = true;
   if (e.button !== 0 || menuOpen) return;
   firing = true;
@@ -1453,6 +1587,7 @@ $('view').addEventListener('contextmenu', (e) => e.preventDefault());
 $('view').addEventListener('wheel', (e) => { if (!menuOpen && e.deltaY) cycle(Math.sign(e.deltaY)); }, { passive: true });
 $('view').addEventListener('click', () => { if (!menuOpen && !document.pointerLockElement) lockPointer(); });
 addEventListener('mousemove', (e) => {
+  if (raid) return sky.point(e.clientX, e.clientY);
   // Sans capture de la souris (refusée par certains navigateurs), on regarde en glissant.
   if (menuOpen || shopping || (!document.pointerLockElement && !e.buttons)) return;
   if (revenge) {
@@ -1507,7 +1642,7 @@ renderer.setAnimationLoop((now) => {
   updateScope();
 
   if (joined) {
-    if (me.alive && !destruction.watching) {
+    if (me.alive && !raid && !destruction.watching) {
       if (flying) flyHeli(dt); else if (driving) driveCar(dt); else if (!thrown()) movePlayer(dt);
       if (now - lastSend > 50) {
         lastSend = now;
@@ -1515,6 +1650,7 @@ renderer.setAnimationLoop((now) => {
       }
     }
     if (revenge) updateRevenge(now, dt);
+    else if (raid) updateRaid(now);
     else if (flying) chaseCamera(flying, 4, 13);
     else if (driving) chaseCamera(driving, 2.6, 7);
     else if (thrown()) chaseCamera(me, 1.8, 5.5);
@@ -1523,7 +1659,7 @@ renderer.setAnimationLoop((now) => {
       camera.position.set(me.x, me.y + EYE, me.z);
       camera.rotation.set(me.pitch, me.yaw, 0);
     }
-    if (me.alive && !destruction.watching) { if (flying) fireGun(now); else fire(now); }
+    if (me.alive && !raid && !destruction.watching) { if (flying) fireGun(now); else fire(now); }
     kick *= Math.exp(-12 * dt);
     if (weapon) {
       const sway = me.grounded && keys.size ? Math.sin(now / 90) * 0.008 : 0;
@@ -1572,6 +1708,7 @@ renderer.setAnimationLoop((now) => {
   for (const mesh of grenades.values()) {
     mesh.position.lerp(mesh.userData.to, 1 - Math.exp(-25 * dt));
     if (mesh.userData.rocket) effects.smoke(mesh.position);
+    if (mesh.userData.missile) effects.smoke(mesh.position, 4);
     if (mesh.userData.spin) { mesh.rotation.x += 9 * dt; mesh.rotation.y += 4 * dt; }
   }
   kebab.update(now);
@@ -1604,9 +1741,10 @@ renderer.setAnimationLoop((now) => {
     o.group.rotation.y = o.yaw;
   }
 
-  $('danger').style.opacity = joined && me.alive ? Math.max(0, Math.min(0.8, 1 - nearest / 16)) : 0;
+  $('danger').style.opacity = joined && me.alive && !raid && !god ? Math.max(0, Math.min(0.8, 1 - nearest / 16)) : 0;
   $('stamina').firstElementChild.style.transform = `scaleX(${me.stamina})`;
   $('stamina').style.opacity = me.tired ? 0.5 : 1;
+  shakeCamera(dt);
   destruction.film(now);
   renderer.render(scene, camera);
 });

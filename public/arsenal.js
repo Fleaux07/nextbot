@@ -1,7 +1,7 @@
 // Côté visuel et sonore des armes : modèles 3D, traînées de balles, explosions, barres de vie.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { center, heightAt } from './map.js';
+import { center, floorAt, heightAt } from './map.js';
 import { PICKUPS } from './weapons.js';
 
 // ---------- Modèles (le canon pointe vers -z) ----------
@@ -185,11 +185,29 @@ export function makeBar(width) {
 }
 
 // ---------- Effets temporaires ----------
+// Bouffée de feu ou de fumée : des taches floues superposées.
+const cloud = (() => {
+  const c = document.createElement('canvas'), s = c.width = c.height = 128, g = c.getContext('2d');
+  for (let i = 0; i < 22; i++) {
+    const a = i * 2.4, d = i ? 8 + (i % 6) * 4.5 : 0, r = 16 + (i % 5) * 4, x = s / 2 + Math.cos(a) * d, y = s / 2 + Math.sin(a) * d;
+    const blob = g.createRadialGradient(x, y, 0, x, y, r);
+    blob.addColorStop(0, 'rgba(255,255,255,.4)');
+    blob.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = blob;
+    g.fillRect(0, 0, s, s);
+  }
+  return new THREE.CanvasTexture(c);
+})();
 export function createEffects(scene) {
   const list = [];
   const lineGeo = new THREE.BoxGeometry(.025, .025, 1);
   const ballGeo = new THREE.SphereGeometry(1, 20, 14);
   const lineCube = new THREE.BoxGeometry(1, 1, 1);
+  const domeGeo = new THREE.SphereGeometry(1, 48, 32);
+  const scorchGeo = new THREE.CircleGeometry(1, 28).rotateX(-Math.PI / 2);
+  const FIRE = [0xfff2b0, 0xffb03a, 0xff6a14, 0x7a2408].map((c) => new THREE.Color(c));
+  const flare = new THREE.PointLight(0xffa040, 0, 60, 1.2); // toujours présente : en ajouter une en jeu ferait saccader
+  scene.add(flare);
   const shockGeo = new THREE.TorusGeometry(1, .035, 8, 72).rotateX(Math.PI / 2);
   const add = (geo, color, life, update) => {
     const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
@@ -197,6 +215,16 @@ export function createEffects(scene) {
     list.push({ mesh, age: 0, life, update });
     return mesh;
   };
+  const puff = (color, life, update, glow = false) => {
+    const mesh = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloud, color, rotation: Math.random() * 7, depthWrite: false, blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending }));
+    scene.add(mesh);
+    list.push({ mesh, age: 0, life, update });
+    return mesh;
+  };
+  const glowing = (mesh) => { mesh.material.blending = THREE.AdditiveBlending; return mesh; };
+  const rand = (a, b) => a + Math.random() * (b - a);
+  // Direction au hasard, plutôt vers le haut.
+  const burst = (up) => new THREE.Vector3(rand(-1, 1), rand(up, 1), rand(-1, 1)).normalize();
   return {
     tracer(from, to) {
       const mesh = add(lineGeo, 0xffe9a0, .09, (m, k) => { m.material.opacity = 1 - k; });
@@ -206,16 +234,66 @@ export function createEffects(scene) {
       const puff = add(ballGeo, 0xd8d2c4, .25, (m, k) => { m.scale.setScalar(.04 + k * .14); m.material.opacity = .8 * (1 - k); });
       puff.position.copy(to);
     },
-    boom(at) {
-      add(ballGeo, 0xff8a1c, .45, (m, k) => { m.scale.setScalar(.5 + 5 * Math.sqrt(k)); m.material.opacity = .75 * (1 - k); }).position.copy(at);
-      add(ballGeo, 0xfff3c0, .2, (m, k) => { m.scale.setScalar(.5 + 2.5 * k); m.material.opacity = 1 - k; }).position.copy(at);
-      for (let i = 0; i < 7; i++) {
-        const v = new THREE.Vector3(Math.random() - .5, Math.random() * .8, Math.random() - .5).multiplyScalar(5);
-        add(ballGeo, 0x55504a, 1 + Math.random() * .5, (m, k) => {
-          m.position.copy(at).addScaledVector(v, Math.sqrt(k));
-          m.scale.setScalar(.5 + k * 1.1);
-          m.material.opacity = .55 * (1 - k);
+    // size : 1 pour une grenade, plus pour les grosses charges. Seulement visuel.
+    boom(at, size = 1) {
+      const ground = at.y < 1.5 ? 0.06 : at.y - 1; // où retombent les débris
+      flare.position.copy(at).y += 1.5 * size;
+      flare.userData.power = 260 * size;
+      // Éclair, puis souffle qui s'étend en dôme et au ras du sol.
+      puff(0xffffff, .16, (m, k) => { m.scale.setScalar((6 + 16 * k) * size); m.material.opacity = 1 - k; }, true).position.copy(at);
+      glowing(add(domeGeo, 0xffd9a0, .35, (m, k) => { m.scale.setScalar(9 * size * Math.sqrt(k)); m.material.opacity = .22 * (1 - k); })).position.copy(at);
+      add(shockGeo, 0xffe6c4, .6, (m, k) => { m.scale.setScalar(1 + 12 * size * Math.sqrt(k)); m.material.opacity = .7 * (1 - k); }).position.copy(at);
+      // Boule de feu : des flammes qui gonflent, montent et virent au rouge sombre.
+      for (let i = 0; i < 16; i++) {
+        const v = burst(-.2).multiplyScalar(rand(1.5, 5.5) * size), big = rand(5, 8.5) * size;
+        puff(0xffffff, rand(.5, 1.05), (m, k) => {
+          const heat = k * (FIRE.length - 1), n = Math.min(FIRE.length - 2, Math.floor(heat));
+          m.material.color.lerpColors(FIRE[n], FIRE[n + 1], heat - n);
+          m.position.copy(at).addScaledVector(v, 1 - (1 - k) ** 3);
+          m.position.y += 2.5 * size * k * k;
+          m.scale.setScalar(big * (.35 + .65 * Math.sqrt(k)));
+          m.material.opacity = Math.min(1, 1.6 * (1 - k));
+        }, true);
+      }
+      // Colonne de fumée, qui apparaît quand le feu retombe.
+      for (let i = 0; i < 12; i++) {
+        const v = burst(0).multiplyScalar(rand(1, 4.5) * size), up = rand(3, 12) * size, big = rand(5, 9) * size, grey = rand(.1, .3);
+        puff(new THREE.Color(grey, grey * .95, grey * .9), rand(1.8, 3.2), (m, k) => {
+          const ease = 1 - (1 - k) ** 2;
+          m.position.copy(at).addScaledVector(v, ease);
+          m.position.y += up * ease;
+          m.scale.setScalar(big * (.4 + .8 * ease));
+          m.material.opacity = .7 * Math.min(1, k * 5) * (1 - k);
         });
+      }
+      // Étincelles et éclats qui retombent.
+      for (let i = 0; i < 22; i++) {
+        const v = burst(.1).multiplyScalar(rand(10, 24) * Math.sqrt(size)), life = rand(.5, 1.1), next = new THREE.Vector3();
+        glowing(add(lineGeo, i % 2 ? 0xffc24a : 0xff7a1e, life, (m, k) => {
+          const t = k * life;
+          m.position.copy(at).addScaledVector(v, t);
+          m.position.y = Math.max(ground, m.position.y - 11 * t * t);
+          m.lookAt(next.copy(m.position).addScaledVector(v, 1).setY(m.position.y + v.y - 22 * t));
+          m.scale.set(3 * size, 3 * size, 1.4 * (1 - k));
+          m.material.opacity = 1 - k * k;
+        }));
+      }
+      for (let i = 0; i < 10; i++) {
+        const v = burst(.4).multiplyScalar(rand(6, 14) * Math.sqrt(size)), life = rand(1.4, 2.2), s = rand(.12, .38) * size, turn = rand(4, 12);
+        add(lineCube, i % 2 ? 0x2a2622 : 0x4a423a, life, (m, k) => {
+          const t = k * life;
+          m.position.copy(at).addScaledVector(v, Math.min(t, 1.2));
+          m.position.y = Math.max(ground + s / 2, at.y + v.y * t - 11 * t * t);
+          m.rotation.set(Math.min(t, 1.2) * turn, i, Math.min(t, 1.2) * turn * .6);
+          m.scale.setScalar(s);
+          m.material.opacity = Math.min(1, (1 - k) * 4);
+        });
+      }
+      // Trace de brûlé au sol.
+      if (at.y < 1.5) {
+        const mark = add(scorchGeo, 0x14100c, 12, (m, k) => { m.material.opacity = .6 * Math.min(1, (1 - k) * 4); });
+        mark.position.set(at.x, rand(.04, .07), at.z);
+        mark.scale.setScalar(3.2 * size);
       }
     },
     // Champignon atomique.
@@ -240,8 +318,8 @@ export function createEffects(scene) {
       const y = size * .3, drift = Math.random() * size;
       add(ballGeo, 0x9a8a76, 1.8 + Math.random(), (m, k) => { m.position.set(x, y + drift * k, z); m.scale.setScalar(size * (.35 + .65 * Math.sqrt(k))); m.material.opacity = .5 * (1 - k); });
     },
-    smoke(at) {
-      add(ballGeo, 0xd9d5cc, .7, (m, k) => { m.scale.setScalar(.1 + k * .35); m.material.opacity = .5 * (1 - k); }).position.copy(at);
+    smoke(at, size = 1) {
+      add(ballGeo, 0xd9d5cc, .7, (m, k) => { m.scale.setScalar((.1 + k * .35) * size); m.material.opacity = .5 * (1 - k); }).position.copy(at);
     },
     // Mur qui s'écroule : des blocs qui tombent et de la poussière.
     rubble(x, z, height) {
@@ -260,6 +338,22 @@ export function createEffects(scene) {
         if (i % 3 === 0) add(ballGeo, 0xc4beb0, 1.5, (m, k) => { m.position.copy(from); m.scale.setScalar(.6 + k * 1.6); m.material.opacity = .4 * (1 - k); });
       }
     },
+    // Morceau d'immeuble arraché : des gravats qui tombent à l'étage du dessous, et de la poussière.
+    crumble(b, color, count) {
+      for (let i = 0; i < count; i++) {
+        const from = new THREE.Vector3(rand(b.x0, b.x1), rand(b.y0, b.y1), rand(b.z0, b.z1)), v = new THREE.Vector3(rand(-2.5, 2.5), rand(0, 3), rand(-2.5, 2.5));
+        const size = rand(.2, .75), life = rand(2, 3.5), turn = rand(2, 6), floor = floorAt(from.x + v.x, from.z + v.z, from.y) + size / 2;
+        add(lineCube, new THREE.Color(color).multiplyScalar(rand(.7, 1.1)), life, (m, k) => {
+          const t = k * life, y = from.y + v.y * t - 10 * t * t, moving = Math.min(t, 1);
+          m.position.set(from.x + v.x * moving, Math.max(floor, y), from.z + v.z * moving);
+          m.rotation.set(moving * turn, i, moving * turn * .5);
+          m.scale.set(size, size * .7, size);
+          m.material.opacity = Math.min(1, (1 - k) * 4);
+        });
+      }
+      const x = (b.x0 + b.x1) / 2, y = (b.y0 + b.y1) / 2, z = (b.z0 + b.z1) / 2, big = rand(2.5, 4);
+      puff(0xb5aa98, rand(1.2, 2.2), (m, k) => { m.position.set(x, y - k, z); m.scale.setScalar(big * (.5 + Math.sqrt(k))); m.material.opacity = .65 * (1 - k); });
+    },
     splat(at) {
       for (let i = 0; i < 9; i++) {
         const v = new THREE.Vector3(Math.random() - .5, Math.random() * .9, Math.random() - .5).multiplyScalar(2.4);
@@ -272,6 +366,8 @@ export function createEffects(scene) {
       }
     },
     update(dt) {
+      flare.userData.power = (flare.userData.power ?? 0) * Math.exp(-7 * dt);
+      flare.intensity = flare.userData.power < 1 ? 0 : flare.userData.power;
       for (let i = list.length - 1; i >= 0; i--) {
         const e = list[i];
         e.age += dt;
@@ -308,7 +404,7 @@ export function createSounds(listener, scene) {
   };
   const buffers = {
     pistol: noise(.25, 22, .6, 160, .6), rifle: noise(.18, 30, .7, 130, .5), shotgun: noise(.5, 10, .4, 90, .8),
-    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), siren: beep(660, 440), sniper: noise(.9, 6, .5, 75, .95), rpg: noise(.7, 6, .3, 70, .8), squash: noise(.3, 12, .08, 60, 1), clang: noise(.45, 9, .35, 75, .9), coin: beep(880, 1320), smack: noise(.28, 15, .55, 130, 1),
+    launcher: noise(.3, 14, .12, 110, .8), gun: noise(.12, 34, .55, 95, .55), boom: noise(1.6, 3, .1, 55, 1), rumble: noise(2.8, 1.5, .035, 34, 1), splat: noise(.25, 16, .12, 90, .7), throw: noise(.14, 24, .05, 240, .3), pickup: beep(520, 780), siren: beep(660, 440), sniper: noise(.9, 6, .5, 75, .95), rpg: noise(.7, 6, .3, 70, .8), squash: noise(.3, 12, .08, 60, 1), clang: noise(.45, 9, .35, 75, .9), coin: beep(880, 1320), smack: noise(.28, 15, .55, 130, 1),
   };
   // Sons enregistrés (assets/sound) ; les sons synthétisés servent de secours.
   const gains = { pistol: 0.6, rifle: 0.55, shotgun: 0.7, boom: 0.6 };
@@ -334,7 +430,7 @@ export function createSounds(listener, scene) {
       holder.position.copy(pos);
       holder.add(a);
       scene.add(holder);
-      a.setRefDistance(name === 'boom' ? 10 : 6);
+      a.setRefDistance({ boom: 14, rumble: 22 }[name] ?? 6);
       // Place le son tout de suite : Three.js ne le fait qu'à l'image suivante, une fois le tir commencé.
       if (a.panner.positionX) ['x', 'y', 'z'].forEach((k) => { a.panner[`position${k.toUpperCase()}`].value = pos[k]; });
       else a.panner.setPosition(pos.x, pos.y, pos.z);

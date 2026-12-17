@@ -1,5 +1,6 @@
 // Calculs de tir et de grenade (sans réseau, donc faciles à tester).
-import { solid } from './public/map.js';
+import { RAID } from './public/events.js';
+import { SIZE_X, SIZE_Z, solid } from './public/map.js';
 
 const RANGE = 90;
 const GRAVITY = 16;
@@ -93,6 +94,12 @@ export function stepGrenade(g, dt, targets) {
 // ---------- Roquettes ----------
 export function createRocket(o, d) {
   return { x: o.x, y: o.y, z: o.z, dx: d.x, dy: d.y, dz: d.z, age: 0 };
+}
+
+// Missile lâché du ciel, qui tombe à la verticale. Il avance comme une roquette.
+export function createMissile(x, z) {
+  const inside = (v, size) => Math.min(size - 1, Math.max(1, v));
+  return createRocket({ x: inside(x, SIZE_X), y: RAID.y, z: inside(z, SIZE_Z) }, { x: 0, y: -1, z: 0 });
 }
 
 // Avance une roquette, tout droit. Renvoie true quand elle explose, juste devant ce qu'elle a touché.

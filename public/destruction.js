@@ -172,6 +172,7 @@ export function createDestruction({ scene, camera, sun, ground, tower, shop, wal
       document.body.classList.add('cine');
     },
     stop() { if (show) endShow(); },
+    outskirts(on) { plain.visible = on; }, // sol autour de la map, pour les autres vues du ciel
 
     // Nouvel état envoyé par le serveur. Renvoie ce qui vient de se passer : 'razed', 'raised' ou null.
     sync(list, flat) {

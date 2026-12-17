@@ -122,12 +122,22 @@ export const BUILDING = {
 };
 
 // Tout l'immeuble est fait de boîtes et de rampes, utilisées pour l'affichage ET les collisions.
-export const BOXES = []; // { kind, x0, x1, y0, y1, z0, z1 }
+export const BOXES = []; // { kind, x0, x1, y0, y1, z0, z1, gone } (gone : morceau détruit)
+const PIECE = 2; // taille maximale d'un morceau de l'immeuble, en mètres
 export const RAMPS = []; // escaliers : { x0, x1, z0, z1, y0, y1, dir } (dir = 1 : monte vers +x)
 export const HELIPAD = { x: BUILDING.x0 + 26, z: BUILDING.z0 + 18, size: 16, y: BUILDING_H + 0.3 };
 {
   const { x0, x1, z0, z1 } = BUILDING;
-  const box = (kind, ax, bx, ay, by, az, bz) => BOXES.push({ kind, x0: ax, x1: bx, y0: ay, y1: by, z0: az, z1: bz });
+  // Chaque boîte est découpée en morceaux, pour pouvoir y faire des trous.
+  const cut = (a, b) => {
+    const marks = [a];
+    for (let m = (Math.floor(a / PIECE) + 1) * PIECE; m < b; m += PIECE) marks.push(m);
+    return marks.map((m, i) => [m, marks[i + 1] ?? b]);
+  };
+  const box = (kind, ax, bx, ay, by, az, bz) => {
+    for (const [px0, px1] of cut(ax, bx)) for (const [pz0, pz1] of cut(az, bz))
+      BOXES.push({ kind, x0: px0, x1: px1, y0: ay, y1: by, z0: pz0, z1: pz1, gone: false });
+  };
   const roof = FLOORS.length - 1;
   const c0 = x0 / CELL, r0 = z0 / CELL; // première colonne et première ligne de l'immeuble
 
@@ -188,6 +198,39 @@ export const HELIPAD = { x: BUILDING.x0 + 26, z: BUILDING.z0 + 18, size: 16, y: 
   box('pad', px - size / 2, px + size / 2, y, HELIPAD.y, pz - size / 2, pz + size / 2);
 }
 
+// Morceaux destructibles de l'immeuble (tout sauf les escaliers), désignés par leur numéro.
+export const PIECES = [...BOXES];
+const gap = (v, a, b) => Math.max(a - v, 0, v - b);
+// Numéros des morceaux encore en place à moins de r mètres d'un point.
+export const piecesNear = ({ x, y, z }, r) => PIECES.flatMap((b, i) =>
+  (!b.gone && Math.hypot(gap(x, b.x0, b.x1), gap(y, b.y0, b.y1), gap(z, b.z0, b.z1)) <= r ? [i] : []));
+
+// Morceaux qui se touchent par une face : ils se tiennent entre eux.
+let holds = null;
+function neighbours() {
+  const touch = (a, b) => {
+    const z = Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0);
+    if (z < -0.01) return false;
+    const y = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+    if (y < -0.01) return false;
+    const x = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+    return x > -0.01 && (x > 0.01) + (y > 0.01) + (z > 0.01) >= 2;
+  };
+  const list = PIECES.map(() => []), order = PIECES.map((_, i) => i).sort((a, b) => PIECES[a].x0 - PIECES[b].x0);
+  order.forEach((i, n) => {
+    for (let m = n + 1; m < order.length && PIECES[order[m]].x0 <= PIECES[i].x1 + 0.01; m++)
+      if (touch(PIECES[i], PIECES[order[m]])) { list[i].push(order[m]); list[order[m]].push(i); }
+  });
+  return list;
+}
+// Numéros des morceaux encore en place mais qui ne sont plus reliés au sol.
+export function floating() {
+  holds ??= neighbours();
+  const held = new Set(PIECES.flatMap((b, i) => (!b.gone && b.y0 === 0 ? [i] : [])));
+  for (const i of held) for (const o of holds[i]) if (!PIECES[o].gone) held.add(o);
+  return PIECES.flatMap((b, i) => (b.gone || held.has(i) ? [] : [i]));
+}
+
 // ---------- Kebab ----------
 const shop = GRID.flatMap((row, z) => [...row].flatMap((c, x) => (c === 'K' ? [[x, z]] : [])));
 export const KEBAB = { x: shop[0][0] * CELL, z: shop[0][1] * CELL }; // coin nord-ouest
@@ -211,11 +254,13 @@ export function evict(o) {
   return false;
 }
 
-// Boîtes et rampes rangées par case, pour ne pas toutes les tester à chaque fois.
-const byCell = new Map([...built, ...shop].map(([cx, cz]) => {
-  const over = (b) => b.x0 < (cx + 1) * CELL && b.x1 > cx * CELL && b.z0 < (cz + 1) * CELL && b.z1 > cz * CELL;
-  return [cz * COLS + cx, { boxes: BOXES.filter(over), ramps: RAMPS.filter(over) }];
-}));
+// Boîtes et rampes rangées par quart de case, pour ne pas toutes les tester à chaque fois.
+const HALF = CELL / 2, quarter = (x, z) => Math.floor(z / HALF) * COLS * 2 + Math.floor(x / HALF);
+const byPlace = new Map([...built, ...shop].flatMap(([cx, cz]) => [[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => {
+  const x = cx * CELL + i * HALF, z = cz * CELL + j * HALF;
+  const over = (b) => b.x0 < x + HALF && b.x1 > x && b.z0 < z + HALF && b.z1 > z;
+  return [quarter(x, z), { boxes: BOXES.filter(over), ramps: RAMPS.filter(over) }];
+})));
 
 const NONE = [], WALL = [[0, WALL_H]], CRATE = [[0, CRATE_H]], HEAP = [[0, HEAP_H]];
 const inside = (b, x, z) => x >= b.x0 && x < b.x1 && z >= b.z0 && z < b.z1;
@@ -227,8 +272,8 @@ export function spans(x, z) {
   if (c === '#') return WALL;
   if (c === 'c') return CRATE;
   if (c === 'd') return HEAP;
-  const list = [], { boxes, ramps } = byCell.get(cz * COLS + cx);
-  for (const b of boxes) if (inside(b, x, z)) list.push([b.y0, b.y1, b.glass]);
+  const list = [], { boxes, ramps } = byPlace.get(quarter(x, z));
+  for (const b of boxes) if (!b.gone && inside(b, x, z)) list.push([b.y0, b.y1, b.glass]);
   for (const r of ramps) {
     if (!inside(r, x, z)) continue;
     const t = (x - r.x0) / (r.x1 - r.x0);
@@ -249,8 +294,8 @@ export function perch(x, y, z) {
   const cx = toCell(x), cz = toCell(z);
   if (cellAt(cx, cz) === '#') return true;
   if (razed) return false;
-  const over = (b) => ['shed', 'vent', 'k-roof', 'k-fascia'].includes(b.kind) && y >= b.y1 - 0.1 && inside(b, x, z);
-  return !!byCell.get(cz * COLS + cx)?.boxes.some(over);
+  const over = (b) => !b.gone && ['shed', 'vent', 'k-roof', 'k-fascia'].includes(b.kind) && y >= b.y1 - 0.1 && inside(b, x, z);
+  return !!byPlace.get(quarter(x, z))?.boxes.some(over);
 }
 
 // Sol le plus haut sous le point, sans dépasser max.

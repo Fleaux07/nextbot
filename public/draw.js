@@ -20,6 +20,16 @@ export function speckle(g, s, base, n, alpha) {
   }
 }
 
+// Cache ou remontre la boîte n° i d'un objet fait par mergeBoxes (24 sommets de côtés, puis 6 dessus et 6 dessous).
+export function hideBox(mesh, i, hidden) {
+  const at = mesh.geometry.attributes.position, full = (mesh.userData.full ??= at.array.slice()), n = at.count / 36;
+  for (const [start, size] of [[i * 24, 24], [n * 24 + i * 6, 6], [n * 30 + i * 6, 6]]) {
+    if (hidden) at.array.fill(0, start * 3, (start + size) * 3);
+    else at.array.set(full.subarray(start * 3, (start + size) * 3), start * 3);
+  }
+  at.needsUpdate = true;
+}
+
 // Regroupe des boîtes en un seul objet, texture à l'échelle du monde. materials = [côtés, dessus, dessous]
 export function mergeBoxes(scene, boxes, materials) {
   const geo = new THREE.BufferGeometry(), pos = [], nor = [], uv = [];

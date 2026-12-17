@@ -97,6 +97,7 @@ kbd { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 6px;
 #purse img { width: 44px; height: 44px; }
 #purse b { font: 400 44px/1 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; font-variant-numeric: tabular-nums; }
 #purse span { font-weight: 600; }
+#purse #god { color: var(--y); }
 
 #flat { position: absolute; left: 0; right: 0; top: 24%; text-align: center; font: 400 64px/1 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; color: var(--y); -webkit-text-stroke: 6px #000; paint-order: stroke fill; }
 
@@ -131,13 +132,13 @@ kbd { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 6px;
 
 /* Boutique : le fond reste visible, car la partie continue */
 #shop { position: fixed; inset: 0; display: grid; place-items: safe center; overflow: auto; padding: 16px; background: rgb(12 14 18 / .45); }
-#shopBox { width: min(860px, 100%); padding: 20px; background: rgb(29 32 38 / .96); border-radius: 8px; border-top: 4px solid var(--y); }
+#shopBox { width: min(1080px, 100%); padding: 20px; background: rgb(29 32 38 / .96); border-radius: 8px; border-top: 4px solid var(--y); }
 #shopBox header, #shopBox footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 #shopBox footer { color: var(--dim); font-size: 14px; }
 #shop .price { display: inline-flex; align-items: center; gap: 8px; }
 #shop .price img { width: 30px; height: 30px; }
 #shop .price b { font: 400 30px/1 Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif; font-variant-numeric: tabular-nums; }
-#shopItems { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 18px 0; padding: 0; list-style: none; }
+#shopItems { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 18px 0; padding: 0; list-style: none; }
 #shopItems li { display: flex; flex-direction: column; align-items: flex-start; padding: 14px; background: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
 #shopItems > li > img { width: 100%; height: 150px; object-fit: contain; }
 #shopItems h3 { margin: 8px 0 4px; font-size: 24px; }
@@ -145,7 +146,19 @@ kbd { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 6px;
 #shopItems button { width: 100%; margin-top: 12px; color: #000; background: var(--y); border-color: var(--y); }
 #shopItems button:hover { background: #ffe26b; }
 #shopItems button:disabled { color: var(--dim); background: transparent; border-color: var(--line); opacity: 1; }
-@media (max-width: 720px) {
+@media (max-width: 960px) {
+  #shopItems { grid-template-columns: repeat(2, 1fr); }
+  #shopItems > li > img { height: 90px; }
+}
+@media (max-width: 520px) {
   #shopItems { grid-template-columns: 1fr; }
   #shopItems > li > img { height: 110px; }
 }
+
+/* Tir depuis les airs */
+#raid { position: absolute; left: 50%; bottom: 20px; translate: -50%; padding: 10px 18px; text-align: center; font-weight: 600; background: var(--panel); border-radius: 6px; }
+#missiles { display: flex; justify-content: center; gap: 7px; margin-bottom: 6px; }
+#missiles i { width: 10px; height: 28px; border-radius: 6px 6px 2px 2px; background: var(--red); }
+#missiles i.used { background: var(--line); }
+.raiding #view { cursor: crosshair; }
+.raiding #bars, .raiding #cross, .raiding #ammo { visibility: hidden; }
